@@ -125,17 +125,18 @@ namespace Term {
 		const bool gpu = Gpu::count > 0 and (boxes.contains("gpu") or boxes.contains("gpu0") or boxes.contains("gpu1"));
 	#endif
         int width = 0;
-		if (mem) width = Mem::min_width;
-		else if (net) width = Mem::min_width;
-		width += (proc ? Proc::min_width : 0);
+		//? Lower area: one column for mem, and one column stacking net above proc.
+		if (mem) width += Mem::min_width;
+		if (net or proc) width += std::max(proc ? Proc::min_width : 0, net ? Mem::min_width : 0);
 		if (cpu and width < Cpu::min_width) width = Cpu::min_width;
 	#ifdef GPU_SUPPORT
 		if (gpu and width < Gpu::min_width) width = Gpu::min_width;
 	#endif
 
 		int height = (cpu ? Cpu::min_height : 0);
-		if (proc) height += Proc::min_height;
-		else height += (mem ? Mem::min_height : 0) + (net ? Net::min_height : 0);
+		const int mem_min_height = mem ? Mem::min_height : 0;
+		const int right_min_height = (net ? Net::min_height : 0) + (proc ? Proc::min_height : 0);
+		height += std::max(mem_min_height, right_min_height);
 	#ifdef GPU_SUPPORT
 		if (gpu) height += Gpu::min_height;
 	#endif

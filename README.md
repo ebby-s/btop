@@ -1413,7 +1413,7 @@ proc_cpu_graphs = true
 #* Use /proc/[pid]/smaps for memory information in the process info box (very slow but more accurate)
 proc_info_smaps = false
 
-#* Show proc box on left side of screen instead of right.
+#* Show the net and proc column on the left side and mem on the right.
 proc_left = false
 
 #* (Linux) Filter processes tied to the Linux kernel(similar behavior to htop).
@@ -1498,9 +1498,6 @@ disks_filter = ""
 
 #* Show graphs instead of meters for memory values.
 mem_graphs = true
-
-#* Show mem box below net box instead of above.
-mem_below_net = false
 
 #* Count ZFS ARC in cached and available memory.
 zfs_arc_cached = true

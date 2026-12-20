@@ -614,10 +614,6 @@ namespace Menu {
 		},
 	#endif
 		{
-			{"mem_below_net",
-				"Mem box location.",
-				"",
-				"Show mem box below net box instead of above."},
 			{"graph_symbol_mem",
 				"Graph symbol to use for graphs in mem box.",
 				"",
@@ -800,10 +796,10 @@ namespace Menu {
 		},
 		{
 			{"proc_left",
-				"Proc box location.",
+				"Lower boxes location.",
 				"",
-				"Show proc box on left side of screen",
-				"instead of right."},
+				"Show the net and proc column on the",
+				"left side and the mem box on the right."},
 			{"graph_symbol_proc",
 				"Graph symbol to use for graphs in proc box.",
 				"",

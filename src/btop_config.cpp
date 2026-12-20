@@ -141,7 +141,7 @@ namespace Config {
 
 		{"proc_info_smaps",		"#* Use /proc/[pid]/smaps for memory information in the process info box (very slow but more accurate)"},
 
-		{"proc_left",			"#* Show proc box on left side of screen instead of right."},
+		{"proc_left",			"#* Show the net and proc column on the left side and mem on the right."},
 
 		{"proc_filter_kernel",  "#* (Linux) Filter processes tied to the Linux kernel(similar behavior to htop)."},
 
@@ -205,8 +205,6 @@ namespace Config {
 									"#* Listed disks are shown first in the given order, any remaining disks follow in their default order. Example: disks_order=\"/ swap /home\""},
 
 		{"mem_graphs", 			"#* Show graphs instead of meters for memory values."},
-
-		{"mem_below_net",		"#* Show mem box below net box instead of above."},
 
 		{"zfs_arc_cached",		"#* Count ZFS ARC in cached and available memory."},
 
@@ -332,7 +330,6 @@ namespace Config {
 		{"show_cpu_freq", true},
 		{"background_update", true},
 		{"mem_graphs", true},
-		{"mem_below_net", false},
 		{"zfs_arc_cached", true},
 		{"show_swap", true},
 		{"swap_disk", true},
@@ -539,8 +536,6 @@ namespace Config {
 			const auto& vals = ssplit(box, ':');
 			if (vals.at(0) == "cpu") {
 				set("cpu_bottom", (vals.at(1) != "0"));
-			} else if (vals.at(0) == "mem") {
-				set("mem_below_net", (vals.at(1) != "0"));
 			} else if (vals.at(0) == "proc") {
 				set("proc_left", (vals.at(1) != "0"));
 			}
