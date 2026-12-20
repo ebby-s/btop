@@ -179,6 +179,7 @@ namespace Gpu {
 	namespace Nvml {
 		//? NVML defines, structs & typedefs
 		#define NVML_DEVICE_NAME_BUFFER_SIZE        64
+		#define NVML_DEVICE_UUID_BUFFER_SIZE        96
 		#define NVML_SUCCESS                         0
 		#define NVML_TEMPERATURE_THRESHOLD_SHUTDOWN  0
 		#define NVML_CLOCK_GRAPHICS                  0
@@ -205,6 +206,7 @@ namespace Gpu {
 		nvmlReturn_t (*nvmlDeviceGetCount)(unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetHandleByIndex)(unsigned int, nvmlDevice_t*);
 		nvmlReturn_t (*nvmlDeviceGetName)(nvmlDevice_t, char*, unsigned int);
+		nvmlReturn_t (*nvmlDeviceGetUUID)(nvmlDevice_t, char*, unsigned int);
 		nvmlReturn_t (*nvmlDeviceGetPowerManagementLimit)(nvmlDevice_t, unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetTemperatureThreshold)(nvmlDevice_t, nvmlTemperatureThresholds_t, unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetUtilizationRates)(nvmlDevice_t, nvmlUtilization_t*);
@@ -269,6 +271,7 @@ namespace Gpu {
 		rsmi_status_t (*rsmi_dev_memory_total_get)(uint32_t, rsmi_memory_type_t, uint64_t*);
 		rsmi_status_t (*rsmi_dev_memory_usage_get)(uint32_t, rsmi_memory_type_t, uint64_t*);
 		rsmi_status_t (*rsmi_dev_pci_throughput_get)(uint32_t, uint64_t*, uint64_t*, uint64_t*);
+		rsmi_status_t (*rsmi_dev_unique_id_get)(uint32_t, char**);
 
 		uint32_t version_major = 0;
 
@@ -413,13 +416,6 @@ namespace Shared {
 
 			using namespace Gpu;
 			count = gpus.size();
-			gpu_b_height_offsets.resize(gpus.size());
-			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
-				gpu_b_height_offsets[i] = gpus[i].supported_functions.gpu_utilization
-					   + gpus[i].supported_functions.pwr_usage
-					   + (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
-					   + (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
-						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization);
 		}
 	#endif
 
@@ -1289,6 +1285,7 @@ namespace Gpu {
 		    LOAD_SYM(nvmlDeviceGetCount);
 		    LOAD_SYM(nvmlDeviceGetHandleByIndex);
 		    LOAD_SYM(nvmlDeviceGetName);
+		    LOAD_SYM(nvmlDeviceGetUUID);
 		    LOAD_SYM(nvmlDeviceGetPowerManagementLimit);
 		    LOAD_SYM(nvmlDeviceGetTemperatureThreshold);
 		    LOAD_SYM(nvmlDeviceGetUtilizationRates);
@@ -1372,6 +1369,14 @@ namespace Gpu {
 						}
 						gpu_names[i] = trim(gpu_names[i]);
         			}
+
+					//? Device UUID
+					char uuid[NVML_DEVICE_UUID_BUFFER_SIZE];
+					result = nvmlDeviceGetUUID(devices[i], uuid, NVML_DEVICE_UUID_BUFFER_SIZE);
+					if (result != NVML_SUCCESS)
+						Logger::warning("NVML: Failed to get device UUID: {}", nvmlErrorString(result));
+					else
+						gpus[i].uuid = trim(string(uuid));
 
     				//? Power usage
     				unsigned int max_power;
@@ -1656,6 +1661,10 @@ namespace Gpu {
 				return false;
 			}
 			version_major = effective_major;
+
+			//? Optional symbol, not available in every ROCm SMI build
+			rsmi_dev_unique_id_get = reinterpret_cast<decltype(rsmi_dev_unique_id_get)>(dlsym(rsmi_dl_handle, "rsmi_dev_unique_id_get"));
+			(void)dlerror();
 		#endif
 
 			//? Device count
@@ -1703,6 +1712,16 @@ namespace Gpu {
         			if (result != RSMI_STATUS_SUCCESS)
     					Logger::warning("ROCm SMI: Failed to get device name");
         			else gpu_names[Nvml::device_count + i] = string(name);
+
+				#if !defined(RSMI_STATIC)
+					if (rsmi_dev_unique_id_get != nullptr) {
+						char* unique_id = nullptr;
+						if (rsmi_dev_unique_id_get(i, &unique_id) == RSMI_STATUS_SUCCESS and unique_id != nullptr) {
+							gpus_slice[i].uuid = trim(string(unique_id));
+							std::free(unique_id);
+						}
+					}
+				#endif
 
     				//? Power usage
     				uint64_t max_power;
@@ -2128,8 +2147,11 @@ namespace Gpu {
 			gpus.resize(gpus.size() + device_count);
 			gpu_names.resize(Nvml::device_count + Rsmi::device_count + device_count);
 			for (uint32_t i = 0; i < device_count; ++i) {
-				gpu_names[Nvml::device_count + Rsmi::device_count + i] =
-					fmt::format("AMD GPU (1002:{:04x})", devices[i].pci_device_id);
+				const auto gpu_index = Nvml::device_count + Rsmi::device_count + i;
+				gpu_names[gpu_index] = fmt::format("AMD GPU (1002:{:04x})", devices[i].pci_device_id);
+				string uuid = readfile(devices[i].device / "unique_id", "");
+				while (not uuid.empty() and (uuid.back() == '\n' or uuid.back() == ' ')) uuid.pop_back();
+				if (uuid != "N/A") gpus[gpu_index].uuid = uuid;
 			}
 
 			initialized = true;
@@ -2223,13 +2245,20 @@ namespace Gpu {
 		Asysfs::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count); // size = Asysfs::device_count
 		Intel::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Asysfs::device_count); // size = Intel::device_count
 
+		//* Keep enough history for both the GPU panel plots and the graphs in the CPU panel,
+		//* independent of the size of any individual panel.
+		const size_t history_limit = max<size_t>(256, Term::width * 2);
+		auto trim_history = [history_limit](auto& history) {
+			while (history.size() > history_limit) history.pop_front();
+		};
+
 		//* Calculate average usage
 		long long avg = 0;
 		long long mem_usage_total = 0;
 		long long mem_total = 0;
 		long long pwr_total = 0;
 		for (auto& gpu : gpus) {
-			if (gpu.supported_functions.gpu_utilization)
+			if (gpu.supported_functions.gpu_utilization and not gpu.gpu_percent.at("gpu-totals").empty())
 				avg += gpu.gpu_percent.at("gpu-totals").back();
 			if (gpu.supported_functions.mem_used)
 				mem_usage_total += gpu.mem_used;
@@ -2238,31 +2267,32 @@ namespace Gpu {
 			if (gpu.supported_functions.pwr_usage)
 				pwr_total += gpu.pwr_usage;
 
-			//* Trim vectors if there are more values than needed for graphs
-			if (width != 0) {
-				//? GPU & memory utilization
-				while (cmp_greater(gpu.gpu_percent.at("gpu-totals").size(), width * 2)) gpu.gpu_percent.at("gpu-totals").pop_front();
-				while (cmp_greater(gpu.mem_utilization_percent.size(), width)) gpu.mem_utilization_percent.pop_front();
-				//? Power usage
-				while (cmp_greater(gpu.gpu_percent.at("gpu-pwr-totals").size(), width)) gpu.gpu_percent.at("gpu-pwr-totals").pop_front();
-				//? Temperature
-				while (cmp_greater(gpu.temp.size(), 18)) gpu.temp.pop_front();
-				//? Memory usage
-				while (cmp_greater(gpu.gpu_percent.at("gpu-vram-totals").size(), width/2)) gpu.gpu_percent.at("gpu-vram-totals").pop_front();
+			if (gpu.supported_functions.pcie_txrx and gpu.pcie_tx >= 0 and gpu.pcie_rx >= 0) {
+				gpu.pcie_tx_history.push_back(gpu.pcie_tx);
+				gpu.pcie_rx_history.push_back(gpu.pcie_rx);
 			}
+
+			//* Trim histories to the maximum span needed by any panel
+			trim_history(gpu.gpu_percent.at("gpu-totals"));
+			trim_history(gpu.mem_utilization_percent);
+			trim_history(gpu.gpu_percent.at("gpu-pwr-totals"));
+			while (cmp_greater(gpu.temp.size(), 18)) gpu.temp.pop_front();
+			trim_history(gpu.gpu_percent.at("gpu-vram-totals"));
+			trim_history(gpu.pcie_tx_history);
+			trim_history(gpu.pcie_rx_history);
 		}
 
-		shared_gpu_percent.at("gpu-average").push_back(avg / gpus.size());
-		if (mem_total != 0)
-			shared_gpu_percent.at("gpu-vram-total").push_back(static_cast<long long>(round(mem_usage_total * 100.0 / mem_total)));
-		if (gpu_pwr_total_max != 0)
-			shared_gpu_percent.at("gpu-pwr-total").push_back(clamp(static_cast<long long>(round(pwr_total * 100.0 / gpu_pwr_total_max)), 0ll, 100ll));
-
-		if (width != 0) {
-			while (cmp_greater(shared_gpu_percent.at("gpu-average").size(), width * 2)) shared_gpu_percent.at("gpu-average").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-pwr-total").size(), width * 2)) shared_gpu_percent.at("gpu-pwr-total").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-vram-total").size(), width * 2)) shared_gpu_percent.at("gpu-vram-total").pop_front();
+		if (not gpus.empty()) {
+			shared_gpu_percent.at("gpu-average").push_back(avg / gpus.size());
+			if (mem_total != 0)
+				shared_gpu_percent.at("gpu-vram-total").push_back(static_cast<long long>(round(mem_usage_total * 100.0 / mem_total)));
+			if (gpu_pwr_total_max != 0)
+				shared_gpu_percent.at("gpu-pwr-total").push_back(clamp(static_cast<long long>(round(pwr_total * 100.0 / gpu_pwr_total_max)), 0ll, 100ll));
 		}
+
+		trim_history(shared_gpu_percent.at("gpu-average"));
+		trim_history(shared_gpu_percent.at("gpu-pwr-total"));
+		trim_history(shared_gpu_percent.at("gpu-vram-total"));
 
 		count = gpus.size();
 

@@ -111,15 +111,10 @@ namespace Shared {
 #if defined(GPU_SUPPORT)
 
 namespace Gpu {
-	extern vector<string> box;
-	extern int width, total_height, min_width, min_height;
-	extern vector<int> x_vec, y_vec;
-	extern vector<bool> redraw;
-	extern int shown;
+	extern int x, y, width, height, total_height, min_width, min_height;
+	extern bool shown;
 	extern int count;
-	extern vector<int> shown_panels;
 	extern vector<string> gpu_names;
-	extern vector<int> gpu_b_height_offsets;
 	extern long long gpu_pwr_total_max;
 
 	extern std::unordered_map<string, deque<long long>> shared_gpu_percent; // averages, power/vram total
@@ -155,22 +150,25 @@ namespace Gpu {
 			{"gpu-vram-totals", {}},
 			{"gpu-pwr-totals", {}},
 		};
-		unsigned int gpu_clock_speed; // MHz
+		string uuid;
+		unsigned int gpu_clock_speed = 0; // MHz
 
-		long long pwr_usage; // mW
+		long long pwr_usage = 0; // mW
 		long long pwr_max_usage = 255000;
-		long long pwr_state;
+		long long pwr_state = 0;
 
 		deque<long long> temp = {0};
 		long long temp_max = 110;
 
 		long long mem_total = 0;
 		long long mem_used = 0;
-		deque<long long> mem_utilization_percent = {0}; // TODO: properly handle GPUs that can't report some stats
+		deque<long long> mem_utilization_percent = {}; // TODO: properly handle GPUs that can't report some stats
 		long long mem_clock_speed = 0; // MHz
 
 		long long pcie_tx = 0; // KB/s
 		long long pcie_rx = 0;
+		deque<long long> pcie_tx_history = {};
+		deque<long long> pcie_rx_history = {};
 
 		long long encoder_utilization = 0;
 		long long decoder_utilization = 0;
@@ -199,8 +197,8 @@ namespace Gpu {
 	//* Collect gpu stats and temperatures
     auto collect(bool no_update = false) -> vector<gpu_info>&;
 
-	//* Draw contents of gpu box using <gpus> as source
-  	string draw(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same);
+	//* Draw contents of the combined gpu box using <gpus> as source
+	string draw(const vector<gpu_info>& gpus, bool force_redraw, bool data_same);
 }
 
 #endif // GPU_SUPPORT

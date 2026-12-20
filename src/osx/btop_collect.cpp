@@ -611,14 +611,18 @@ namespace Gpu {
 			if (gpu.supported_functions.pwr_usage)
 				pwr_total += gpu.pwr_usage;
 
-			//* Trim vectors if there are more values than needed for graphs
-			if (width != 0) {
-				while (cmp_greater(gpu.gpu_percent.at("gpu-totals").size(), width * 2)) gpu.gpu_percent.at("gpu-totals").pop_front();
-				while (cmp_greater(gpu.mem_utilization_percent.size(), width)) gpu.mem_utilization_percent.pop_front();
-				while (cmp_greater(gpu.gpu_percent.at("gpu-pwr-totals").size(), width)) gpu.gpu_percent.at("gpu-pwr-totals").pop_front();
-				while (cmp_greater(gpu.temp.size(), 18)) gpu.temp.pop_front();
-				while (cmp_greater(gpu.gpu_percent.at("gpu-vram-totals").size(), width/2)) gpu.gpu_percent.at("gpu-vram-totals").pop_front();
-			}
+			//* Keep enough history for both the GPU panel plots and the graphs in the CPU panel.
+			const size_t history_limit = max<size_t>(256, Term::width * 2);
+			auto trim_history = [history_limit](auto& history) {
+				while (history.size() > history_limit) history.pop_front();
+			};
+			trim_history(gpu.gpu_percent.at("gpu-totals"));
+			trim_history(gpu.mem_utilization_percent);
+			trim_history(gpu.gpu_percent.at("gpu-pwr-totals"));
+			while (cmp_greater(gpu.temp.size(), 18)) gpu.temp.pop_front();
+			trim_history(gpu.gpu_percent.at("gpu-vram-totals"));
+			trim_history(gpu.pcie_tx_history);
+			trim_history(gpu.pcie_rx_history);
 		}
 
 		if (not gpus.empty()) {
@@ -629,11 +633,13 @@ namespace Gpu {
 				shared_gpu_percent.at("gpu-pwr-total").push_back(pwr_total * 100 / gpu_pwr_total_max);
 		}
 
-		if (width != 0) {
-			while (cmp_greater(shared_gpu_percent.at("gpu-average").size(), width * 2)) shared_gpu_percent.at("gpu-average").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-vram-total").size(), width)) shared_gpu_percent.at("gpu-vram-total").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-pwr-total").size(), width)) shared_gpu_percent.at("gpu-pwr-total").pop_front();
-		}
+		const size_t history_limit = max<size_t>(256, Term::width * 2);
+		auto trim_history = [history_limit](auto& history) {
+			while (history.size() > history_limit) history.pop_front();
+		};
+		trim_history(shared_gpu_percent.at("gpu-average"));
+		trim_history(shared_gpu_percent.at("gpu-vram-total"));
+		trim_history(shared_gpu_percent.at("gpu-pwr-total"));
 
 		return gpus;
 	}
@@ -728,13 +734,6 @@ namespace Shared {
 
 			using namespace Gpu;
 			count = gpus.size();
-			gpu_b_height_offsets.resize(gpus.size());
-			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
-				gpu_b_height_offsets[i] = gpus[i].supported_functions.gpu_utilization
-					+ gpus[i].supported_functions.pwr_usage
-					+ (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
-					+ (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
-						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization);
 		}
 	#endif
 

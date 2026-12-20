@@ -142,7 +142,7 @@ void term_resize(bool force) {
 	}
 	else return;
 #ifdef GPU_SUPPORT
-	static const array<string, 10> all_boxes = {"gpu5", "cpu", "mem", "net", "proc", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4"};
+	static const array<string, 6> all_boxes = {"", "cpu", "mem", "net", "proc", "gpu"};
 #else
 	static const array<string, 5> all_boxes = {"", "cpu", "mem", "net", "proc"};
 #endif
@@ -186,10 +186,12 @@ void term_resize(bool force) {
 				else if (key.size() == 1 and isint(key)) {
 					auto intKey = stoi(key);
 				#ifdef GPU_SUPPORT
-					if ((intKey == 0 and Gpu::count >= 5) or (intKey >= 5 and intKey - 4 <= Gpu::count)) {
+					const bool valid_key = intKey > 0 and intKey < static_cast<int>(all_boxes.size())
+						and (all_boxes.at(intKey) != "gpu" or Gpu::count > 0);
 				#else
-					if (intKey > 0 and intKey < 5) {
+					const bool valid_key = intKey > 0 and intKey < static_cast<int>(all_boxes.size());
 				#endif
+					if (valid_key) {
 						const auto& box = all_boxes.at(intKey);
 						Config::current_preset.reset();
 						Config::toggle_box(box);
@@ -508,20 +510,20 @@ namespace Runner {
 			try {
 #if defined(GPU_SUPPORT)
 				//? GPU data collection
+				bool gpu_panel = false;
+				for (const auto& box : conf.boxes)
+					if (box == "gpu" or box.starts_with("gpu"))
+						gpu_panel = true;
+
 				const bool gpu_in_cpu_panel = Gpu::gpu_names.size() > 0 and (
 					Config::getS("cpu_graph_lower").starts_with("gpu-")
 					or (Config::getS("cpu_graph_lower") == "Auto")
 					or Config::getS("cpu_graph_upper").starts_with("gpu-")
-					or (Gpu::shown == 0 and Config::getS("show_gpu_info") != "Off")
+					or (not gpu_panel and Config::getS("show_gpu_info") != "Off")
 				);
 
-				vector<unsigned int> gpu_panels = {};
-				for (auto& box : conf.boxes)
-					if (box.starts_with("gpu"))
-						gpu_panels.push_back(box.back()-'0');
-
 				vector<Gpu::gpu_info> gpus;
-				if (gpu_in_cpu_panel or not gpu_panels.empty()) {
+				if (gpu_in_cpu_panel or gpu_panel) {
 					if (Global::debug) debug_timer("gpu", collect_begin);
 					gpus = Gpu::collect(conf.no_update);
 					if (Global::debug) debug_timer("gpu", collect_done);
@@ -567,14 +569,13 @@ namespace Runner {
 				}
 			#ifdef GPU_SUPPORT
 				//? GPU
-				if (not gpu_panels.empty() and not gpus_ref.empty()) {
+				if (gpu_panel and not gpus_ref.empty()) {
 					try {
 						if (Global::debug) debug_timer("gpu", draw_begin_only);
 
 						//? Draw box
 						if (not pause_output)
-							for (unsigned long i = 0; i < gpu_panels.size(); ++i)
-								output += Gpu::draw(gpus_ref[gpu_panels[i]], i, conf.force_redraw, conf.no_update);
+							output += Gpu::draw(gpus_ref, conf.force_redraw, conf.no_update);
 
 						if (Global::debug) debug_timer("gpu", draw_done);
 					}
@@ -673,7 +674,7 @@ namespace Runner {
 						"{mv3}{hiFg}2 {mainFg}| Show MEM box"
 						"{mv4}{hiFg}3 {mainFg}| Show NET box"
 						"{mv5}{hiFg}4 {mainFg}| Show PROC box"
-						"{mv6}{hiFg}5-0 {mainFg}| Show GPU boxes"
+						"{mv6}{hiFg}5 {mainFg}| Show GPU box"
 						"{mv7}{hiFg}esc {mainFg}| Show menu"
 						"{mv8}{hiFg}q {mainFg}| Quit",
 						"banner"_a = Draw::banner_gen(y, 0, true),
@@ -683,8 +684,8 @@ namespace Runner {
 						"mv3"_a = Mv::to(y+9, x),
 						"mv4"_a = Mv::to(y+10, x),
 						"mv5"_a = Mv::to(y+11, x),
-						"mv6"_a = Mv::to(y+12, x-2),
-						"mv7"_a = Mv::to(y+13, x-2),
+						"mv6"_a = Mv::to(y+12, x),
+						"mv7"_a = Mv::to(y+13, x),
 						"mv8"_a = Mv::to(y+14, x)
 					);
 				}

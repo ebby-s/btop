@@ -52,7 +52,7 @@ const vector<string> Config::valid_graph_symbols_def = { "default", "braille", "
 const vector<string> Config::valid_boxes = {
 	"cpu", "mem", "net", "proc"
 #ifdef GPU_SUPPORT
-	,"gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5"
+	,"gpu"
 #endif
 };
 const vector<string> Config::temp_scales = { "celsius", "fahrenheit", "kelvin", "rankine" };
@@ -118,7 +118,7 @@ namespace Config {
 
 		{"graph_symbol_proc", 	"# Graph symbol to use for graphs in cpu box, \"default\", \"braille\", \"block\" or \"tty\"."},
 
-		{"shown_boxes", 		"#* Manually set which boxes to show. Available values are \"cpu mem net proc\" and \"gpu0\" through \"gpu5\", separate values with whitespace."},
+		{"shown_boxes", 		"#* Manually set which boxes to show. Available values are \"cpu mem net proc\" and \"gpu\", separate values with whitespace."},
 
 		{"update_ms", 			"#* Update time in milliseconds, recommended 2000 ms or above for better sample times for graphs."},
 
@@ -262,14 +262,9 @@ namespace Config {
 								"#* Measure PCIe throughput on NVIDIA cards, may impact performance on certain cards."},
 		{"rsmi_measure_pcie_speeds",
 								"#* Measure PCIe throughput on AMD cards, may impact performance on certain cards."},
-		{"gpu_mirror_graph",	"#* Horizontally mirror the GPU graph."},
 		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple\""},
-		{"custom_gpu_name0",	"#* Custom gpu0 model name, empty string to disable."},
-		{"custom_gpu_name1",	"#* Custom gpu1 model name, empty string to disable."},
-		{"custom_gpu_name2",	"#* Custom gpu2 model name, empty string to disable."},
-		{"custom_gpu_name3",	"#* Custom gpu3 model name, empty string to disable."},
-		{"custom_gpu_name4",	"#* Custom gpu4 model name, empty string to disable."},
-		{"custom_gpu_name5",	"#* Custom gpu5 model name, empty string to disable."},
+		{"custom_gpu_names",	"#* Custom GPU model names as a comma-separated list in GPU order, leave entries empty to use detected names.\n"
+								"#* Example: \"RTX 4090,Tesla V100,Tesla V100\""},
 	#endif
 	};
 
@@ -306,12 +301,7 @@ namespace Config {
 		{"proc_command", ""},
 		{"selected_name", ""},
 	#ifdef GPU_SUPPORT
-		{"custom_gpu_name0", ""},
-		{"custom_gpu_name1", ""},
-		{"custom_gpu_name2", ""},
-		{"custom_gpu_name3", ""},
-		{"custom_gpu_name4", ""},
-		{"custom_gpu_name5", ""},
+		{"custom_gpu_names", ""},
 		{"show_gpu_info", "Auto"},
 		{"shown_gpus", "nvidia amd intel apple"}
 	#endif
@@ -377,7 +367,6 @@ namespace Config {
 	#ifdef GPU_SUPPORT
 		{"nvml_measure_pcie_speeds", true},
 		{"rsmi_measure_pcie_speeds", true},
-		{"gpu_mirror_graph", true},
 	#endif
 		{"terminal_sync", true},
 		{"save_config_on_exit", true},
@@ -477,6 +466,12 @@ namespace Config {
 	vector<string> preset_list = {"cpu:0:default,mem:0:default,net:0:default,proc:0:default"};
 	std::optional<int> current_preset;
 
+	auto is_gpu_box_name = [](const string& name) {
+		if (name == "gpu") return true;
+		if (not name.starts_with("gpu") or name.size() < 4) return false;
+		return std::ranges::all_of(name.begin() + 3, name.end(), [](char c) { return c >= '0' and c <= '9'; });
+	};
+
 	bool presetsValid(const string& presets) {
 		vector<string> new_presets = {preset_list.at(0)};
 
@@ -485,8 +480,10 @@ namespace Config {
 				validError = "Too many presets entered!";
 				return false;
 			}
+			string canonical;
+			bool has_gpu = false;
 			for (int y = 0; const auto& box : ssplit(preset, ',')) {
-				if (++y > 4) {
+				if (++y > 5) {
 					validError = "Too many boxes entered for preset!";
 					return false;
 				}
@@ -495,7 +492,13 @@ namespace Config {
 					validError = "Malformatted preset in config value presets!";
 					return false;
 				}
-				if (not is_in(vals.at(0), "cpu", "mem", "net", "proc", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5")) {
+				string box_name = vals.at(0);
+				if (is_gpu_box_name(box_name)) {
+					if (has_gpu) continue;
+					box_name = "gpu";
+					has_gpu = true;
+				}
+				else if (not is_in(box_name, "cpu", "mem", "net", "proc")) {
 					validError = "Invalid box name in config value presets!";
 					return false;
 				}
@@ -507,8 +510,10 @@ namespace Config {
 					validError = "Invalid graph name in config value presets!";
 					return false;
 				}
+				if (not canonical.empty()) canonical += ',';
+				canonical += box_name + ':' + vals.at(1) + ':' + vals.at(2);
 			}
-			new_presets.push_back(preset);
+			new_presets.push_back(canonical);
 		}
 
 		preset_list = std::move(new_presets);
@@ -726,17 +731,16 @@ namespace Config {
 	}
 
 	bool set_boxes(const string& boxes) {
-		auto new_boxes = ssplit(boxes);
-		for (auto& box : new_boxes) {
-			if (not v_contains(valid_boxes, box)) return false;
+		vector<string> normalized;
+		for (const auto& box : ssplit(boxes)) {
+			string name = is_gpu_box_name(box) ? "gpu"s : box;
+			if (not v_contains(valid_boxes, name)) return false;
 		#ifdef GPU_SUPPORT
-			if (box.starts_with("gpu")) {
-				int gpu_num = stoi(box.substr(3)) + 1;
-				if (gpu_num > Gpu::count) return false;
-			}
+			if (name == "gpu" and Gpu::count == 0) return false;
 		#endif
+			if (not v_contains(normalized, name)) normalized.push_back(name);
 		}
-		current_boxes = std::move(new_boxes);
+		current_boxes = std::move(normalized);
 		return true;
 	}
 
@@ -783,6 +787,14 @@ namespace Config {
 			valid_names.reserve(descriptions.size());
 			for (const auto &n : descriptions)
 				valid_names.push_back(n[0]);
+			array<string, 6> legacy_gpu_names;
+			array<bool, 6> has_legacy_gpu_name{};
+			bool has_custom_gpu_names = false;
+			auto legacy_gpu_index = [](const string& name) -> int {
+				if (not name.starts_with("custom_gpu_name") or name.size() != 16) return -1;
+				const char digit = name.back();
+				return (digit >= '0' and digit <= '5') ? digit - '0' : -1;
+			};
 			if (string v_string; cread.peek() != '#' or (getline(cread, v_string, '\n') and not v_string.contains(Global::Version)))
 				write_new = true;
 			while (not cread.eof()) {
@@ -794,7 +806,8 @@ namespace Config {
 				string name, value;
 				getline(cread, name, '=');
 				if (name.ends_with(' ')) name = trim(name);
-				if (not v_contains(valid_names, name)) {
+				const int legacy_index = legacy_gpu_index(name);
+				if (not v_contains(valid_names, name) and legacy_index < 0) {
 					cread.ignore(SSmax, '\n');
 					continue;
 				}
@@ -817,20 +830,72 @@ namespace Config {
 					else
 						ints.at(name) = stoi(value);
 				}
-				else if (strings.contains(name)) {
+				else if (strings.contains(name) or legacy_index >= 0) {
 					if (cread.peek() == '"') {
 						cread.ignore(1);
 						getline(cread, value, '"');
 					}
 					else cread >> value;
 
-					if (not stringValid(name, value))
+					if (legacy_index >= 0) {
+						legacy_gpu_names.at(legacy_index) = value;
+						has_legacy_gpu_name.at(legacy_index) = true;
+						write_new = true;
+					}
+					else if (name == "custom_gpu_names") {
+						has_custom_gpu_names = true;
+						if (not stringValid(name, value))
+							load_warnings.push_back(validError);
+						else
+							strings.at(name) = value;
+					}
+					else if (not stringValid(name, value))
 						load_warnings.push_back(validError);
 					else
 						strings.at(name) = value;
 				}
 
 				cread.ignore(SSmax, '\n');
+			}
+
+			const bool has_any_legacy_gpu_name = std::ranges::any_of(has_legacy_gpu_name, [](bool set) { return set; });
+			if (not has_custom_gpu_names and has_any_legacy_gpu_name) {
+				string migrated;
+				for (size_t i = 0; i < legacy_gpu_names.size(); i++) {
+					if (i > 0) migrated += ',';
+					if (has_legacy_gpu_name.at(i)) migrated += legacy_gpu_names.at(i);
+				}
+				while (migrated.ends_with(',')) migrated.pop_back();
+				strings.at("custom_gpu_names") = migrated;
+			}
+
+			// Canonicalize box names and presets from configs written before the single gpu box.
+			if (strings.contains("shown_boxes")) {
+				vector<string> canonical;
+				for (const auto& box : ssplit(strings.at("shown_boxes"))) {
+					const string name = is_gpu_box_name(box) ? "gpu"s : box;
+					if (not v_contains(canonical, name)) canonical.push_back(name);
+				}
+				string joined;
+				for (size_t i = 0; i < canonical.size(); i++) {
+					if (i > 0) joined += ' ';
+					joined += canonical[i];
+				}
+				if (joined != strings.at("shown_boxes")) {
+					strings.at("shown_boxes") = joined;
+					write_new = true;
+				}
+			}
+			if (strings.contains("presets") and preset_list.size() > 1) {
+				string joined;
+				for (size_t i = 1; i < preset_list.size(); i++) {
+					if (i > 1) joined += ' ';
+					joined += preset_list[i];
+				}
+				if (joined != strings.at("presets")) {
+					strings.at("presets") = joined;
+					write_new = true;
+				}
 			}
 
 			if (not load_warnings.empty()) write_new = true;

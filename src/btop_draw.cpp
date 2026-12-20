@@ -30,6 +30,7 @@ tab-size = 4
 
 #include "btop_config.hpp"
 #include "btop_draw.hpp"
+#include "btop_gpu_panel.hpp"
 #include "btop_input.hpp"
 #include "btop_log.hpp"
 #include "btop_menu.hpp"
@@ -583,7 +584,7 @@ namespace Cpu {
 		const auto& show_gpu_info = Config::getS("show_gpu_info");
 		const bool gpu_always = show_gpu_info == "On";
 		const bool gpu_auto = show_gpu_info == "Auto";
-		const bool show_gpu = (gpus.size() > 0 and (gpu_always or (gpu_auto and Gpu::shown < Gpu::count)));
+		const bool show_gpu = (gpus.size() > 0 and (gpu_always or (gpu_auto and not Gpu::shown)));
 #endif // GPU_SUPPORT
 		auto graph_up_field = Config::getS("cpu_graph_upper");
 		if (graph_up_field == "Auto" or not v_contains(Cpu::available_fields, graph_up_field))
@@ -653,14 +654,12 @@ namespace Cpu {
 						gpu_temp_graphs.resize(gpus.size());
 						gpu_mem_graphs.resize(gpus.size());
 						gpu_meters.resize(gpus.size());
-						const int gpu_draw_count = gpu_always ? Gpu::count : Gpu::count - Gpu::shown;
+						const int gpu_draw_count = static_cast<int>(gpus.size());
                                                 // Fairly distribute graph_default_width across gpu_draw_count GPUs, leaving 1 col per separator.
                                                 // Clamp to >=1 to avoid degenerate/negative widths reaching Draw::Graph::_create (#1118, #1017).
                                                 const int gpu_drawable_width = graph_default_width - max(0, gpu_draw_count - 1);
                                                 graph_width = gpu_draw_count <= 0 ? graph_default_width : max(1, gpu_drawable_width / gpu_draw_count);
 						for (size_t i = 0; i < gpus.size(); i++) {
-							if (gpu_auto and v_contains(Gpu::shown_panels, i))
-								continue;
 							auto& gpu = gpus[i]; auto& graph = graphs[i];
 
 							//? GPU graphs
@@ -706,8 +705,6 @@ namespace Cpu {
 				auto gpu_graph_width = b_width < 42 ? 4 : 5;
 
 				for (size_t i = 0; i < gpus.size(); i++) {
-					if (gpu_auto and v_contains(Gpu::shown_panels, i))
-						continue;
 					auto& gpu = gpus[i];
 
 					//? GPU graphs/meters
@@ -814,23 +811,21 @@ namespace Cpu {
 					if (graph_field.ends_with("totals")) {
 						int gpu_drawn = 0;
 						for (size_t i = 0; i < gpus.size(); i++) {
-							if (gpu_auto and v_contains(Gpu::shown_panels, i)) {
-								continue;
-							}
 							try {
 								const auto& gpu_percent = gpus[i].gpu_percent;
 								out += graphs[i](safeVal(gpu_percent, graph_field), (data_same or redraw));
 							} catch (std::out_of_range& /* unused */) {
 								continue;
 							}
-							if (Gpu::count - (gpu_auto ? Gpu::shown : 0) > 1) {
+							if (gpus.size() > 1) {
 								auto i_str = to_string(i);
 								out += Mv::l(max(0, graph_width-1)) + Mv::u(graph_height/2) + (graph_width > 5 ? "GPU" : "") + i_str
 									+ Mv::d(graph_height/2) + Mv::r(max(0, (int)(graph_width - 1 - (graph_width > 5)*3 - i_str.size())));
 							}
 
-							if (++gpu_drawn < Gpu::count - (gpu_auto ? Gpu::shown : 0))
+							if (gpu_drawn + 1 < static_cast<int>(gpus.size()))
 								out += Theme::c("div_line") + (Symbols::v_line + Mv::l(1) + Mv::u(1))*graph_height + Mv::r(1) + Mv::d(1);
+							gpu_drawn++;
 						}
 					}
 					else
@@ -900,7 +895,7 @@ namespace Cpu {
 		int max_row = b_height - 3; // Subtracting one extra row for the load average (and power if enabled)
 		int n_gpus_to_show = 0;
 	#ifdef GPU_SUPPORT
-		n_gpus_to_show = show_gpu ? (gpus.size() - (gpu_always ? 0 : Gpu::shown)) : 0;
+		n_gpus_to_show = show_gpu ? gpus.size() : 0;
 	#endif
 		max_row -= n_gpus_to_show;
 
@@ -976,8 +971,6 @@ namespace Cpu {
 		//? Gpu brief info
 		if (show_gpu) {
 			for (unsigned long i = 0; i < gpus.size(); ++i) {
-				if (gpu_auto and v_contains(Gpu::shown_panels, i))
-					continue;
 				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU";
 				if (gpus.size() > 1) out += rjust(to_string(i), 1 + (gpus.size() > 9));
 				if (gpus[i].supported_functions.gpu_utilization) {
@@ -1028,196 +1021,809 @@ namespace Cpu {
 
 #ifdef GPU_SUPPORT
 namespace Gpu {
-	int width_p = 100, height_p = 32;
-	int min_width = 41, min_height = 8;
-	int width = 41, total_height;
-	vector<int> x_vec = {}, y_vec = {}, b_height_vec = {};
-	int b_width;
-	vector<int> b_x_vec = {}, b_y_vec = {};
-	vector<bool> redraw = {};
-	int shown = 0;
+	int min_width = 44, min_height = 7;
+	int x = 1, y = 1, width = 44, height = 7, total_height = 0;
+	bool shown = false;
 	int count = 0;
-	vector<int> shown_panels = {};
-	int graph_up_height;
-	vector<Draw::Graph> graph_upper_vec = {}, graph_lower_vec = {};
-	vector<Draw::Graph> temp_graph_vec = {};
-	vector<Draw::Graph> mem_used_graph_vec = {}, mem_util_graph_vec = {};
-	vector<Draw::Meter> gpu_meter_vec = {};
-	vector<Draw::Meter> pwr_meter_vec = {};
-	vector<Draw::Meter> enc_meter_vec = {};
-	vector<string> box = {};
 
-    string draw(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same) {
-		if (Runner::stopping) return "";
+	namespace {
 
-		auto& b_x = b_x_vec[index];
-		auto& b_y = b_y_vec[index];
-		auto& x = x_vec[index];
-		auto& y = y_vec[index];
+		constexpr double pi = 3.14159265358979323846;
 
-		auto& graph_upper = graph_upper_vec[index];
-		auto& graph_lower = graph_lower_vec[index];
-		auto& temp_graph = temp_graph_vec[index];
-		auto& mem_used_graph = mem_used_graph_vec[index];
-		auto& mem_util_graph = mem_util_graph_vec[index];
-		auto& gpu_meter = gpu_meter_vec[index];
-		auto& pwr_meter = pwr_meter_vec[index];
-		auto& enc_meter = enc_meter_vec[index];
+		enum class SymbolStyle { Braille, Block, Tty };
 
-		if (force_redraw) redraw[index] = true;
-        bool show_temps = gpu.supported_functions.temp_info and (Config::getB("check_temp"));
-        auto tty_mode = Config::getB("tty_mode");
-		auto& temp_scale = Config::getS("temp_scale");
-		auto& graph_symbol = (tty_mode ? "tty" : Config::getS("graph_symbol_gpu"));
-		auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
-        auto single_graph = !Config::getB("gpu_mirror_graph");
-		string out;
-		int height = gpu_b_height_offsets[index] + 4;
-		out.reserve(width * height);
+		struct Cell {
+			unsigned short bits = 0;
+			string glyph;
+			int level = -1;
+			bool rim = false;
+			bool label = false;
+			string text_color;
+		};
 
-		//* Redraw elements not needed to be updated every cycle
-		if (redraw[index]) {
-			out += box[index];
-
-			graph_up_height = single_graph ? b_height_vec[index] : (b_height_vec[index] + 1) / 2;
-			int graph_low_height = single_graph ? 0 : b_height_vec[index] - graph_up_height;
-
-			if (gpu.supported_functions.gpu_utilization) {
-				graph_upper = Draw::Graph{x + width - b_width - 3, graph_up_height, "cpu", safeVal(gpu.gpu_percent, "gpu-totals"s), graph_symbol, false, true}; // TODO cpu -> gpu
-            	if (not single_graph) {
-                	graph_lower = Draw::Graph{
-                    	x + width - b_width - 3,
-                    	graph_low_height, "cpu",
-                    	safeVal(gpu.gpu_percent, "gpu-totals"s),
-                    	graph_symbol,
-                    	Config::getB("cpu_invert_lower"), true
-                	};
-            	}
-				gpu_meter = Draw::Meter{b_width - (show_temps ? 25 : 12), "cpu"};
+		auto glyph_utf8(char32_t codepoint) -> string {
+			string out;
+			if (codepoint < 0x80) out += static_cast<char>(codepoint);
+			else if (codepoint < 0x800) {
+				out += static_cast<char>(0xC0 | (codepoint >> 6));
+				out += static_cast<char>(0x80 | (codepoint & 0x3F));
 			}
-			if (gpu.supported_functions.temp_info)
-				temp_graph = Draw::Graph{6, 1, "temp", gpu.temp, graph_symbol, false, false, gpu.temp_max, -23};
-			if (gpu.supported_functions.pwr_usage)
-				pwr_meter = Draw::Meter{b_width - (gpu.supported_functions.pwr_state and gpu.pwr_state != 32 ? 25 : 12), "cached"};
-			if (gpu.supported_functions.mem_utilization)
-				mem_util_graph = Draw::Graph{b_width/2 - 1, 2, "free", gpu.mem_utilization_percent, graph_symbol, 0, 0, 100, 4}; // offset so the graph isn't empty at 0-5% utilization
-			if (gpu.supported_functions.mem_used and gpu.supported_functions.mem_total)
-				mem_used_graph = Draw::Graph{b_width/2 - 2, 2 + 2*(gpu.supported_functions.mem_utilization), "used", safeVal(gpu.gpu_percent, "gpu-vram-totals"s), graph_symbol};
-			if (gpu.supported_functions.encoder_utilization)
-				enc_meter = Draw::Meter{b_width/2 - 10, "cpu"};
-		}
-
-
-		//* General GPU info
-		int rows_used = 1;
-		//? Gpu graph, meter & clock speed
-		if (gpu.supported_functions.gpu_utilization) {
-			out += Fx::ub + Mv::to(y + rows_used, x + 1) + graph_upper(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
-			if (not single_graph)
-				out += Mv::to(y + rows_used + graph_up_height, x + 1) + graph_lower(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
-
-			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(safeVal(gpu.gpu_percent, "gpu-totals"s).back())
-				+ Theme::g("cpu").at(clamp(safeVal(gpu.gpu_percent, "gpu-totals"s).back(), 0ll, 100ll)) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-totals"s).back()), 5) + Theme::c("main_fg") + '%';
-
-			//? Temperature graph, I assume the device supports utilization if it supports temperature
-			if (show_temps) {
-				const auto [temp, unit] = celsius_to(gpu.temp.back(), temp_scale);
-				out += ' ' + Theme::c("inactive_fg") + graph_bg * 6 + Mv::l(6) + Theme::g("temp").at(clamp(gpu.temp.back() * 100 / gpu.temp_max, 0ll, 100ll))
-					+ temp_graph(gpu.temp, data_same or redraw[index]);
-				out += rjust(to_string(temp), 4) + Theme::c("main_fg") + unit;
+			else {
+				out += static_cast<char>(0xE0 | (codepoint >> 12));
+				out += static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+				out += static_cast<char>(0x80 | (codepoint & 0x3F));
 			}
-			out += Theme::c("div_line") + Symbols::v_line;
-			rows_used++;
+			return out;
 		}
 
-		if (gpu.supported_functions.gpu_clock) {
-			string clock_speed_string = to_string(gpu.gpu_clock_speed);
-			out += Mv::to(b_y, b_x + b_width - 12) + Theme::c("div_line") + Symbols::h_line*(5-clock_speed_string.size())
-				+ Symbols::title_left + Fx::b + Theme::c("title") + clock_speed_string + " MHz" + Fx::ub + Theme::c("div_line") + Symbols::title_right;
+		auto display_width(const string& text) -> int {
+			return static_cast<int>(ulen(text, true));
 		}
 
-		//? Power usage meter, power state
-		if (gpu.supported_functions.pwr_usage) {
-			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "PWR " + pwr_meter(safeVal(gpu.gpu_percent, "gpu-pwr-totals"s).back())
-				+ Theme::g("cached").at(clamp(safeVal(gpu.gpu_percent, "gpu-pwr-totals"s).back(), 0ll, 100ll))
-				+ fmt::format("{:>5.{}f}", gpu.pwr_usage / 1000.0, gpu.pwr_usage < 10'000 ? 2 : gpu.pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W';
-			if (gpu.supported_functions.pwr_state and gpu.pwr_state != 32) // NVML_PSTATE_UNKNOWN; unsupported or non-nvidia card
-				out += std::string(" P-state: ") + (gpu.pwr_state > 9 ? "" : " ") + 'P' + Theme::g("cached").at(clamp(gpu.pwr_state, 0ll, 100ll)) + to_string(gpu.pwr_state);
-			rows_used++;
+		auto pad_left(const string& text, int wanted) -> string {
+			const int len = display_width(text);
+			if (len >= wanted) return uresize(text, wanted, true);
+			return string(wanted - len, ' ') + text;
 		}
 
-		//? Encode and Decode meters
-		bool drawnEncDec = gpu.supported_functions.encoder_utilization and gpu.supported_functions.decoder_utilization;
-		if (drawnEncDec) {
-			out += Mv::to(b_y + rows_used, b_x +1) + Theme::c("main_fg") + Fx::b + "ENC " + enc_meter(gpu.encoder_utilization)
-				+ Theme::g("cpu").at(clamp(gpu.encoder_utilization, 0ll, 100ll)) + rjust(to_string(gpu.encoder_utilization), 4) + Theme::c("main_fg") + '%'
-				+ Theme::c("div_line") + Symbols::v_line + Theme::c("main_fg") + Fx::b + "DEC " + enc_meter(gpu.decoder_utilization)
-				+ Theme::g("cpu").at(clamp(gpu.decoder_utilization, 0ll, 100ll)) + rjust(to_string(gpu.decoder_utilization), 4) + Theme::c("main_fg") + '%';
-			rows_used++;
+		auto pad_right(const string& text, int wanted) -> string {
+			const int len = display_width(text);
+			if (len >= wanted) return uresize(text, wanted, true);
+			return text + string(wanted - len, ' ');
 		}
 
-		if (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used) {
-			out += Mv::to(b_y + rows_used, b_x);
-			if (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used) {
-				string used_memory_string = floating_humanizer(gpu.mem_used);
+		auto trim_copy(string text) -> string {
+			return string(trim(text));
+		}
 
-				auto offset = (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used)
-					* (1 + 2*(gpu.supported_functions.mem_total and gpu.supported_functions.mem_used) + 2*gpu.supported_functions.mem_utilization);
+		//* One comma-separated list of custom names, indexed by GPU number.
+		auto custom_names() -> vector<string> {
+			vector<string> names;
+			for (const auto& part : ssplit(Config::getS("custom_gpu_names"), ','))
+				names.push_back(trim_copy(part));
+			return names;
+		}
 
-				//? Used graph, memory section header, total vram
-				out += Theme::c("div_line") + Symbols::div_left + Symbols::h_line + Symbols::title_left + Fx::b + Theme::c("title") + "vram" + Theme::c("div_line") + Fx::ub + Symbols::title_right
-					+  Symbols::h_line*(b_width/2-8) + Symbols::div_up + Mv::d(offset)+Mv::l(1) + Symbols::div_down + Mv::l(1)+Mv::u(1) + (Symbols::v_line + Mv::l(1)+Mv::u(1))*(offset-1) + Symbols::div_up
-					+  Symbols::h_line + Theme::c("title") + "Used:" + Theme::c("div_line")
-					+  Symbols::h_line*(b_width/2+b_width%2-9-used_memory_string.size()) + Theme::c("title") + used_memory_string + Theme::c("div_line") + Symbols::h_line + Symbols::div_right
-					+  Mv::d(1) + Mv::l(b_width/2-1) + mem_used_graph(safeVal(gpu.gpu_percent, "gpu-vram-totals"s), (data_same or redraw[index]))
-					+  Mv::l(b_width-3) + Mv::u(1+2*gpu.supported_functions.mem_utilization) + Theme::c("main_fg") + Fx::b + "Total:" + rjust(floating_humanizer(gpu.mem_total), b_width/2-9) + Fx::ub
-					+  Mv::r(3) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-vram-totals"s).back()), 3) + '%';
+		auto gpu_display_name(const vector<string>& custom, size_t index) -> string {
+			if (index < custom.size() and not custom[index].empty()) return custom[index];
+			if (index < gpu_names.size()) return gpu_names[index];
+			return "GPU " + to_string(index);
+		}
 
-				//? Memory utilization
-				if (gpu.supported_functions.mem_utilization)
-					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + "Utilization:" + Theme::c("div_line") + Symbols::h_line*(b_width/2-14) + Symbols::div_right
-						+  Mv::l(b_width/2)   + Mv::d(1) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
-						+  Mv::l(b_width/2-1) + Mv::u(1) + rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%';
+		auto short_uuid(const string& uuid) -> string {
+			if (uuid.empty() or uuid == "N/A") return "";
+			string value = uuid;
+			if (value.starts_with("GPU-")) value.erase(0, 4);
+			else if (value.starts_with("gpu-")) value.erase(0, 4);
+			value = uresize(value, 8, true);
+			if (display_width(value) < 4) return "";
+			return value;
+		}
 
-				//? Memory clock speed
-				if (gpu.supported_functions.mem_clock) {
-					string clock_speed_string = to_string(gpu.mem_clock_speed);
-					out += Mv::to(b_y + rows_used, b_x + b_width/2 - 11) + Theme::c("div_line") + Symbols::h_line*(5-clock_speed_string.size())
-						+ Symbols::title_left + Fx::b + Theme::c("title") + clock_speed_string + " MHz" + Fx::ub + Theme::c("div_line") + Symbols::title_right;
+		//* Compact PCIe rates, keeping the same value in KiB/s units the collectors report.
+		auto compact_rate(long long value) -> string {
+			if (value <= 0) return "0K";
+			static constexpr array<const char*, 4> units = { "K", "M", "G", "T" };
+			double scaled = static_cast<double>(value);
+			int unit = 0;
+			while (scaled >= 1023.5 and unit < 3) {
+				scaled /= 1024.0;
+				unit++;
+			}
+			if (scaled >= 9.95) return fmt::format("{:.0f}{}", scaled, units.at(unit));
+			return fmt::format("{:.1f}{}", scaled, units.at(unit));
+		}
+
+		auto history_peak(const deque<long long>& first, const deque<long long>& second, size_t samples = 64) -> long long {
+			long long peak = 0;
+			auto scan = [&](const deque<long long>& values) {
+				const size_t start = values.size() > samples ? values.size() - samples : 0;
+				for (size_t i = start; i < values.size(); i++) peak = max(peak, values[i]);
+			};
+			scan(first);
+			scan(second);
+			return max(1LL, peak);
+		}
+
+		auto make_sparkline(const deque<long long>& history, int graph_width, const string& gradient,
+				const string& symbol, long long max_value) -> string {
+			if (graph_width < 1) return "";
+			deque<long long> data = history.empty() ? deque<long long>{0} : history;
+			Draw::Graph graph(graph_width, 1, gradient, data, symbol, false, false, max_value, 0);
+			return graph(data, true);
+		}
+
+		auto gradient_color(const string& gradient, int level) -> const string& {
+			return Theme::g(gradient).at(clamp(level, 0, 100));
+		}
+
+		auto parse_style(const string& config_symbol, string& resolved) -> SymbolStyle {
+			resolved = Config::getB("tty_mode") ? "tty"s : config_symbol;
+			if (resolved == "default") resolved = Config::getS("graph_symbol");
+			if (resolved == "tty") return SymbolStyle::Tty;
+			if (resolved == "block") return SymbolStyle::Block;
+			resolved = "braille";
+			return SymbolStyle::Braille;
+		}
+
+		class RadialCanvas {
+			static constexpr array<array<int, 2>, 4> braille_bits = {{
+				{{ 0x01, 0x08 }}, {{ 0x02, 0x10 }}, {{ 0x04, 0x20 }}, {{ 0x40, 0x80 }}
+			}};
+			static constexpr array<const char*, 16> block_glyphs = {
+				" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛",
+				"▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"
+			};
+
+			int columns, rows;
+			SymbolStyle style;
+			string gradient;
+			vector<Cell> cells;
+
+			auto at(int column, int row) -> Cell& { return cells.at(static_cast<size_t>(row) * columns + column); }
+
+			void set_dot(int column, int row, unsigned short bit, int kind, int level) {
+				if (column < 0 or column >= columns or row < 0 or row >= rows) return;
+				auto& cell = at(column, row);
+				if (kind == 2) {
+					if (style != SymbolStyle::Tty) cell.bits |= bit;
+					else cell.glyph = "█";
+					cell.level = max(cell.level, level);
+					cell.rim = false;
+					cell.label = false;
+					cell.text_color.clear();
 				}
-			} else {
-				out += Theme::c("main_fg") + Mv::r(1);
-				if (gpu.supported_functions.mem_total)
-					out += "VRAM total:" + rjust(floating_humanizer(gpu.mem_total), b_width/(1 + gpu.supported_functions.mem_clock)-14);
-				else out += "VRAM usage:" + rjust(floating_humanizer(gpu.mem_used), b_width/(1 + gpu.supported_functions.mem_clock)-14);
+				else if (kind == 1 and cell.level < 0 and not cell.label) {
+					if (style != SymbolStyle::Tty) cell.bits |= bit;
+					else cell.glyph = "░";
+					cell.rim = true;
+				}
+			}
 
-				if (gpu.supported_functions.mem_clock)
-					out += "   VRAM clock:" + rjust(to_string(gpu.mem_clock_speed) + " MHz", b_width/2-13);
+			void place_labels(int gpu_count, double center_x, double center_y, double radius) {
+				if (gpu_count <= 0 or radius < 3.0) return;
+				const double slot = 2.0 * pi / gpu_count;
+				const double label_radius = radius + 1.4;
+				for (int i = 0; i < gpu_count; i++) {
+					const double angle = slot * (i + 0.5);
+					const double px = center_x + std::sin(angle) * label_radius;
+					const double py = center_y - std::cos(angle) * label_radius;
+					const auto label = to_string(i);
+					const int label_len = static_cast<int>(label.size());
+					const int row = static_cast<int>(std::floor(py / 2.0));
+					const int center_col = static_cast<int>(std::floor(px));
+					const int start = center_col - (label_len - 1) / 2;
+					if (row < 0 or row >= rows or start < 0 or start + label_len > columns) continue;
+
+					bool free = true;
+					for (int j = 0; j < label_len; j++) {
+						const auto& cell = cells.at(static_cast<size_t>(row) * columns + start + j);
+						if (cell.level >= 0 or cell.label) {
+							free = false;
+							break;
+						}
+					}
+					if (not free) continue;
+
+					for (int j = 0; j < label_len; j++) {
+						auto& cell = at(start + j, row);
+						cell.bits = 0;
+						cell.rim = false;
+						cell.level = -1;
+						cell.label = true;
+						cell.glyph = string(1, label.at(j));
+						cell.text_color = Theme::c("inactive_fg");
+					}
+				}
+			}
+
+		public:
+			RadialCanvas(int w, int h, SymbolStyle style, string gradient)
+				: columns(max(1, w)), rows(max(1, h)), style(style), gradient(std::move(gradient)),
+				  cells(static_cast<size_t>(max(1, w)) * max(1, h)) {}
+
+			void render(const vector<long long>& values, const vector<bool>& valid, bool draw_labels) {
+				const int gpu_count = static_cast<int>(values.size());
+				if (gpu_count <= 0) return;
+
+				const double center_x = columns / 2.0;
+				const double center_y = rows; // One terminal row is two columns tall
+				const double pad_x = columns >= 18 ? 3.2 : 1.2;
+				const double pad_y = rows >= 8 ? 1.8 : 0.6;
+				const double radius = min(columns / 2.0 - pad_x, rows - pad_y);
+				if (radius < 1.0) return;
+
+				const double inner = radius * 0.08;
+				const double slot = 2.0 * pi / gpu_count;
+				const double gap = gpu_count > 1 ? 0.13 : 0.0;
+
+				auto classify = [&](double px, double py, int& level) -> int {
+					const double dx = px - center_x;
+					const double dy = py - center_y;
+					const double dist = std::hypot(dx, dy);
+					if (dist > radius + 0.2) return 0;
+
+					if (dist >= inner and dist <= radius) {
+						double angle = std::atan2(dx, -dy);
+						if (angle < 0) angle += 2.0 * pi;
+						if (angle >= 2.0 * pi) angle = 0;
+						int index = clamp(static_cast<int>(angle / slot), 0, gpu_count - 1);
+						const double fraction = angle / slot - index;
+						const bool in_wedge = gpu_count == 1 or (fraction >= gap and fraction <= 1.0 - gap);
+						const long long value = valid.at(index) ? clamp(values.at(index), 0LL, 100LL) : 0LL;
+						const double outer = inner + (radius - inner) * static_cast<double>(value) / 100.0;
+						if (in_wedge and value > 0 and dist <= outer) {
+							level = clamp(static_cast<int>(std::lround(100.0 * (dist - inner) / max(0.001, radius - inner))), 0, 100);
+							return 2;
+						}
+					}
+					if (dist >= radius - 0.45 and dist <= radius + 0.2) return 1;
+					return 0;
+				};
+
+				if (style == SymbolStyle::Braille) {
+					for (int gy = 0; gy < rows * 4; gy++) {
+						for (int gx = 0; gx < columns * 2; gx++) {
+							const double px = (gx + 0.5) / 2.0;
+							const double py = (gy + 0.5) / 2.0;
+							int level = 0;
+							const int kind = classify(px, py, level);
+							if (kind != 0)
+								set_dot(gx / 2, gy / 4, static_cast<unsigned short>(braille_bits.at(gy % 4).at(gx % 2)), kind, level);
+						}
+					}
+				}
+				else if (style == SymbolStyle::Block) {
+					for (int gy = 0; gy < rows * 2; gy++) {
+						for (int gx = 0; gx < columns * 2; gx++) {
+							const double px = (gx + 0.5) / 2.0;
+							const double py = gy + 0.5;
+							int level = 0;
+							const int kind = classify(px, py, level);
+							if (kind != 0)
+								set_dot(gx / 2, gy / 2, static_cast<unsigned short>(1u << ((gy % 2) * 2 + (gx % 2))), kind, level);
+						}
+					}
+				}
+				else {
+					for (int gy = 0; gy < rows; gy++) {
+						for (int gx = 0; gx < columns; gx++) {
+							int level = 0;
+							const int kind = classify(gx + 0.5, (gy + 0.5) * 2.0, level);
+							if (kind != 0) set_dot(gx, gy, 0, kind, level);
+						}
+					}
+				}
+
+				if (draw_labels) place_labels(gpu_count, center_x, center_y, radius);
+			}
+
+			auto lines() const -> vector<string> {
+				vector<string> result;
+				result.reserve(rows);
+				for (int row = 0; row < rows; row++) {
+					string line = Fx::reset;
+					string last_color;
+					for (int column = 0; column < columns; column++) {
+						const auto& cell = cells.at(static_cast<size_t>(row) * columns + column);
+						string glyph;
+						string color;
+						if (cell.label) {
+							glyph = cell.glyph;
+							color = cell.text_color;
+						}
+						else if (style == SymbolStyle::Tty) {
+							glyph = cell.glyph.empty() ? " "s : cell.glyph;
+							if (cell.level >= 0) color = gradient_color(gradient, cell.level);
+							else if (cell.rim) color = Theme::c("inactive_fg");
+						}
+						else {
+							if (style == SymbolStyle::Braille)
+								glyph = cell.bits == 0 ? " "s : glyph_utf8(static_cast<char32_t>(0x2800 + cell.bits));
+							else
+								glyph = block_glyphs.at(cell.bits & 0x0F);
+							if (cell.level >= 0) color = gradient_color(gradient, cell.level);
+							else if (cell.rim) color = Theme::c("inactive_fg");
+						}
+						if (not color.empty() and color != last_color) {
+							line += color;
+							last_color = color;
+						}
+						else if (color.empty() and not last_color.empty()) {
+							line += Fx::reset;
+							last_color.clear();
+						}
+						line += glyph;
+					}
+					line += Fx::reset;
+					result.push_back(std::move(line));
+				}
+				return result;
+			}
+		};
+
+		struct RowFields {
+			string name, uuid, temp, power, clock_core, clock_mem;
+			string tx, rx, bus;
+			int temp_level = 0, power_level = 0;
+			bool has_uuid = false, has_temp = false, has_power = false, has_core = false, has_mem_clock = false;
+			bool has_txrx = false, has_bus = false;
+			long long tx_raw = 0, rx_raw = 0;
+			int bus_level = 0;
+		};
+
+		auto collect_row_fields(const vector<gpu_info>& gpus, const vector<string>& custom,
+				const string& temp_scale, bool show_temps) -> vector<RowFields> {
+			vector<RowFields> rows;
+			rows.reserve(gpus.size());
+			for (size_t i = 0; i < gpus.size(); i++) {
+				const auto& gpu = gpus[i];
+				RowFields row;
+				row.name = gpu_display_name(custom, i);
+				row.uuid = short_uuid(gpu.uuid);
+				row.has_uuid = not row.uuid.empty();
+
+				if (show_temps and gpu.supported_functions.temp_info and not gpu.temp.empty()) {
+					const auto [temp, unit] = celsius_to(gpu.temp.back(), temp_scale);
+					row.temp = to_string(temp) + unit;
+					row.temp_level = clamp(static_cast<int>(gpu.temp.back() * 100 / max(1LL, gpu.temp_max)), 0, 100);
+					row.has_temp = true;
+				}
+				if (gpu.supported_functions.pwr_usage) {
+					row.power = fmt::format("{:.0f}W", gpu.pwr_usage / 1000.0);
+					row.power_level = clamp(static_cast<int>(gpu.pwr_usage * 100 / max(1LL, gpu.pwr_max_usage)), 0, 100);
+					row.has_power = true;
+				}
+				if (gpu.supported_functions.gpu_clock) {
+					row.clock_core = to_string(gpu.gpu_clock_speed) + "M";
+					row.has_core = true;
+				}
+				if (gpu.supported_functions.mem_clock and gpu.mem_clock_speed > 0) {
+					row.clock_mem = to_string(gpu.mem_clock_speed) + "M";
+					row.has_mem_clock = true;
+				}
+				if (not row.has_core and row.has_mem_clock) {
+					row.clock_core = row.clock_mem;
+					row.has_core = true;
+					row.has_mem_clock = false;
+					row.clock_mem.clear();
+				}
+				if (gpu.supported_functions.pcie_txrx and gpu.pcie_tx >= 0 and gpu.pcie_rx >= 0
+					and not gpu.pcie_tx_history.empty() and not gpu.pcie_rx_history.empty()) {
+					row.tx = compact_rate(gpu.pcie_tx);
+					row.rx = compact_rate(gpu.pcie_rx);
+					row.tx_raw = gpu.pcie_tx;
+					row.rx_raw = gpu.pcie_rx;
+					row.has_txrx = true;
+				}
+				if (gpu.supported_functions.mem_utilization and not gpu.mem_utilization_percent.empty()) {
+					row.bus_level = clamp(static_cast<int>(gpu.mem_utilization_percent.back()), 0, 100);
+					row.bus = to_string(row.bus_level) + "%";
+					row.has_bus = true;
+				}
+				rows.push_back(std::move(row));
+			}
+			return rows;
+		}
+
+		struct ListWidths {
+			int index = 1, name = 8, temp = 0, power = 0, clock = 0, clock_mem = 0;
+			int uuid = 0, tx_val = 0, rx_val = 0, bus_val = 0;
+			int tx_graph = 0, rx_graph = 0, bus_graph = 0;
+			bool any_uuid = false, any_temp = false, any_power = false, any_core = false, any_mem_clock = false;
+			bool any_txrx = false, any_bus = false;
+			bool show_uuid = false, show_dual_clock = false;
+		};
+
+		auto rich_list_widths(const vector<RowFields>& rows, int available) -> ListWidths {
+			ListWidths w;
+			const int gpu_count = static_cast<int>(rows.size());
+			w.index = max(1, static_cast<int>(to_string(max(0, gpu_count - 1)).size()));
+			int longest_name = 8;
+			for (const auto& row : rows) {
+				longest_name = max(longest_name, display_width(row.name));
+				w.any_uuid = w.any_uuid or row.has_uuid;
+				w.any_temp = w.any_temp or row.has_temp;
+				w.any_power = w.any_power or row.has_power;
+				w.any_core = w.any_core or row.has_core;
+				w.any_mem_clock = w.any_mem_clock or row.has_mem_clock;
+				w.any_txrx = w.any_txrx or row.has_txrx;
+				w.any_bus = w.any_bus or row.has_bus;
+				if (row.has_temp) w.temp = max(w.temp, display_width(row.temp));
+				if (row.has_power) w.power = max(w.power, display_width(row.power));
+				if (row.has_core) w.clock = max(w.clock, display_width(row.clock_core));
+				if (row.has_mem_clock) w.clock_mem = max(w.clock_mem, display_width(row.clock_mem));
+				if (row.has_txrx) {
+					w.tx_val = max(w.tx_val, display_width(row.tx));
+					w.rx_val = max(w.rx_val, display_width(row.rx));
+				}
+				if (row.has_bus) w.bus_val = max(w.bus_val, display_width(row.bus));
+			}
+			w.index = max(1, static_cast<int>(to_string(max(0, gpu_count - 1)).size()));
+			w.name = clamp(longest_name, 8, 28);
+
+			auto plot_cost = [&](int graph) {
+				int cost = 0;
+				if (w.any_txrx) cost += 2 + 1 + graph + 1 + w.tx_val + 1 + 2 + 1 + graph + 1 + w.rx_val;
+				if (w.any_bus) {
+					if (w.any_txrx) cost += 1;
+					cost += 3 + 1 + graph + 1 + w.bus_val;
+				}
+				return cost;
+			};
+			auto total = [&](int name, int graph, bool uuid, bool dual) {
+				int cost = w.index + 1 + name;
+				if (w.any_temp) cost += 1 + w.temp;
+				if (w.any_power) cost += 1 + w.power;
+				if (w.any_core) cost += 1 + w.clock + (dual ? 1 + w.clock_mem : 0);
+				if (uuid) cost += 1 + 8;
+				if (w.any_txrx or w.any_bus) cost += 1 + plot_cost(graph);
+				return cost;
+			};
+
+			w.tx_graph = w.rx_graph = w.bus_graph = 3;
+			int name_width = 8;
+			int extra = available - total(name_width, 3, false, false);
+			while (extra < 0 and w.tx_graph > 2) {
+				w.tx_graph--;
+				w.rx_graph--;
+				w.bus_graph--;
+				extra = available - total(name_width, w.tx_graph, false, false);
+			}
+			while (extra < 0 and name_width > 4) {
+				name_width--;
+				extra = available - total(name_width, w.tx_graph, false, false);
+			}
+
+			// Optional columns are added in order of importance: UUID, memory clock, name, plot width.
+			if (w.any_uuid and extra >= 9) {
+				w.show_uuid = true;
+				extra -= 9;
+			}
+			if (w.any_mem_clock and extra >= 1 + w.clock_mem) {
+				w.show_dual_clock = true;
+				extra -= 1 + w.clock_mem;
+			}
+			while (extra > 0 and name_width < min(longest_name, 32)) {
+				name_width++;
+				extra--;
+			}
+			while (extra > 0) {
+				bool grew = false;
+				if (w.any_txrx and w.tx_graph < 12 and extra >= 2) {
+					w.tx_graph++;
+					w.rx_graph++;
+					extra -= 2;
+					grew = true;
+				}
+				if (w.any_bus and w.bus_graph < 12 and extra > 0) {
+					w.bus_graph++;
+					extra--;
+					grew = true;
+				}
+				if (extra == 1 and w.any_txrx and w.tx_graph < 12) {
+					w.tx_graph++;
+					extra--;
+					grew = true;
+				}
+				if (not grew) break;
+				if (w.tx_graph >= 12 and w.bus_graph >= 12) break;
+			}
+			if (extra > 0 and name_width < 36) {
+				const int add = min(extra, 36 - name_width);
+				name_width += add;
+				extra -= add;
+			}
+			w.name = name_width;
+			return w;
+		}
+
+		auto draw_rich_list(const vector<gpu_info>& gpus, const vector<RowFields>& rows, const ListWidths& w,
+				const GpuPanel::Rect& rect, int inner_x, int inner_y, const string& graph_symbol) -> string {
+			if (rect.width < 4 or rect.height < 2) return "";
+			const int text_x = inner_x + rect.x + 1;
+			const int available = rect.width - 2;
+			const int first_row_y = inner_y + rect.y + 1;
+			const int visible_rows = rect.height - 1;
+
+			// Region title
+			string out = Mv::to(inner_y + rect.y, inner_x + rect.x + 1) + Theme::c("title") + Fx::b + "GPUs" + Fx::ub + Fx::reset;
+
+			const int clock_width = w.clock + (w.show_dual_clock ? 1 + w.clock_mem : 0);
+			const int tx_zero_width = 2 + 1 + w.tx_graph + 1 + w.tx_val;
+			const int bus_zero_width = 3 + 1 + w.bus_graph + 1 + w.bus_val;
+			const bool any_plots = w.any_txrx or w.any_bus;
+
+			for (int i = 0; i < visible_rows and i < static_cast<int>(gpus.size()); i++) {
+				const auto& gpu = gpus[i];
+				const auto& row = rows[i];
+				string line = Mv::to(first_row_y + i, text_x);
+				int used = 0;
+				auto append_plain = [&](const string& text) {
+					line += text;
+					used += display_width(text);
+				};
+				auto append_text = [&](const string& text, int wanted, const string& color, bool right = true, bool bold = false) {
+					const auto fitted = right ? pad_left(text, wanted) : pad_right(text, wanted);
+					if (not color.empty()) line += color;
+					if (bold) line += Fx::b;
+					line += fitted;
+					if (bold) line += Fx::ub;
+					line += Fx::reset;
+					used += wanted;
+				};
+
+				append_text(to_string(i), w.index, Theme::c("inactive_fg"));
+				append_plain(" ");
+				append_text(row.name, w.name, Theme::c("main_fg"), false, true);
+				if (w.show_uuid) {
+					append_plain(" ");
+					append_text(row.has_uuid ? row.uuid : "", 8, Theme::c("inactive_fg"), false);
+				}
+				if (w.any_temp) {
+					append_plain(" ");
+					append_text(row.has_temp ? row.temp : "-", w.temp, row.has_temp ? gradient_color("temp", row.temp_level) : Theme::c("inactive_fg"));
+				}
+				if (w.any_power) {
+					append_plain(" ");
+					append_text(row.has_power ? row.power : "-", w.power, row.has_power ? gradient_color("cached", row.power_level) : Theme::c("inactive_fg"));
+				}
+				if (w.any_core) {
+					append_plain(" ");
+					string clock;
+					if (row.has_core) {
+						clock = row.clock_core;
+						if (w.show_dual_clock and row.has_mem_clock) clock += "/" + row.clock_mem;
+					}
+					append_text(clock, clock_width, row.has_core ? Theme::c("title") : Theme::c("inactive_fg"));
+				}
+
+				if (any_plots) {
+					append_plain(" ");
+					if (w.any_txrx) {
+						if (row.has_txrx) {
+							const long long peak = history_peak(gpu.pcie_tx_history, gpu.pcie_rx_history);
+							const int tx_level = clamp(static_cast<int>(row.tx_raw * 100 / peak), 0, 100);
+							const int rx_level = clamp(static_cast<int>(row.rx_raw * 100 / peak), 0, 100);
+							line += Theme::c("inactive_fg") + "TX "s;
+							line += make_sparkline(gpu.pcie_tx_history, w.tx_graph, "upload", graph_symbol, peak);
+							line += " " + gradient_color("upload", tx_level) + pad_left(row.tx, w.tx_val) + Fx::reset;
+							line += " " + Theme::c("inactive_fg") + "RX "s;
+							line += make_sparkline(gpu.pcie_rx_history, w.rx_graph, "download", graph_symbol, peak);
+							line += " " + gradient_color("download", rx_level) + pad_left(row.rx, w.rx_val) + Fx::reset;
+						}
+						else append_plain(string(tx_zero_width * 2 + 1, ' '));
+						used += tx_zero_width * 2 + 1;
+					}
+					if (w.any_bus) {
+						if (w.any_txrx) append_plain(" ");
+						if (row.has_bus) {
+							line += Theme::c("inactive_fg") + "BUS "s;
+							line += make_sparkline(gpu.mem_utilization_percent, w.bus_graph, "free", graph_symbol, 100);
+							line += " " + gradient_color("free", row.bus_level) + pad_left(row.bus, w.bus_val) + Fx::reset;
+						}
+						else append_plain(string(bus_zero_width, ' '));
+						used += bus_zero_width;
+					}
+				}
+				if (used < available) append_plain(string(available - used, ' '));
+				out += line + Fx::reset;
+			}
+			// Clear any remaining rows in the list region (keeps resizes and shrinking GPU counts clean).
+			for (int i = max(0, static_cast<int>(gpus.size())); i < visible_rows; i++)
+				out += Mv::to(first_row_y + i, text_x) + string(available, ' ');
+			return out;
+		}
+
+		auto draw_compact_list(const vector<gpu_info>& gpus, const vector<RowFields>& rows,
+				const GpuPanel::Rect& rect, int inner_x, int inner_y) -> string {
+			if (rect.width < 4 or rect.height < 1) return "";
+			const int text_x = inner_x + rect.x + 1;
+			const int available = rect.width - 2;
+			const int gpu_count = static_cast<int>(gpus.size());
+
+			int index_width = max(1, static_cast<int>(to_string(max(0, gpu_count - 1)).size()));
+			int name_longest = 8;
+			int temp_width = 0;
+			bool any_uuid = false, any_temp = false, any_compute = false, any_vram = false, any_bus = false;
+			vector<long long> compute(gpus.size(), 0), vram(gpus.size(), 0), bus(gpus.size(), 0);
+			vector<bool> has_compute(gpus.size(), false), has_vram(gpus.size(), false), has_bus(gpus.size(), false);
+			for (size_t i = 0; i < gpus.size(); i++) {
+				const auto& gpu = gpus[i];
+				name_longest = max(name_longest, display_width(rows[i].name));
+				any_uuid = any_uuid or rows[i].has_uuid;
+				any_temp = any_temp or rows[i].has_temp;
+				if (rows[i].has_temp) temp_width = max(temp_width, display_width(rows[i].temp));
+				if (gpu.supported_functions.gpu_utilization and not gpu.gpu_percent.at("gpu-totals").empty()) {
+					compute[i] = gpu.gpu_percent.at("gpu-totals").back();
+					has_compute[i] = true;
+					any_compute = true;
+				}
+				if (gpu.supported_functions.mem_used and gpu.supported_functions.mem_total
+					and not gpu.gpu_percent.at("gpu-vram-totals").empty()) {
+					vram[i] = gpu.gpu_percent.at("gpu-vram-totals").back();
+					has_vram[i] = true;
+					any_vram = true;
+				}
+				if (gpu.supported_functions.mem_utilization and not gpu.mem_utilization_percent.empty()) {
+					bus[i] = gpu.mem_utilization_percent.back();
+					has_bus[i] = true;
+					any_bus = true;
+				}
+			}
+
+			const int compute_width = 4, vram_width = 4, bus_width = 4;
+			bool show_bus = any_bus, show_uuid = any_uuid, show_vram = any_vram, show_temp = any_temp, show_compute = any_compute;
+			int name_width = clamp(name_longest, 8, 28);
+			auto total_width = [&]() {
+				int cost = index_width + 1 + name_width;
+				if (show_uuid) cost += 1 + 8;
+				if (show_temp) cost += 1 + temp_width;
+				if (show_compute) cost += 1 + compute_width;
+				if (show_vram) cost += 1 + vram_width;
+				if (show_bus) cost += 1 + bus_width;
+				return cost;
+			};
+			// Prioritize the requested fallback fields: name, temp, compute, memory. Optional columns go last.
+			while (total_width() > available and show_uuid) show_uuid = false;
+			while (total_width() > available and show_bus) show_bus = false;
+			while (total_width() > available and name_width > 4) name_width--;
+			int extra = available - total_width();
+			if (not show_bus and any_bus and extra >= 1 + bus_width) { show_bus = true; extra -= 1 + bus_width; }
+			if (not show_uuid and any_uuid and extra >= 1 + 8) { show_uuid = true; extra -= 1 + 8; }
+			while (extra > 0 and name_width < min(name_longest, 36)) { name_width++; extra--; }
+			extra = available - total_width();
+
+			auto label_cell = [&](const string& text, int width, bool right = false) {
+				return Theme::c("inactive_fg") + (right ? pad_left(text, width) : pad_right(text, width)) + Fx::reset;
+			};
+			string out = Mv::to(inner_y + rect.y, text_x);
+			int used = 0;
+			auto add = [&](const string& text) { out += text; used += display_width(text); };
+			add(label_cell("#", index_width, true));
+			add(" ");
+			add(label_cell("NAME", name_width));
+			if (show_uuid) { add(" "); add(label_cell("UUID", 8)); }
+			if (show_temp) { add(" "); add(label_cell("TEMP", temp_width, true)); }
+			if (show_compute) { add(" "); add(label_cell("COMP", compute_width, true)); }
+			if (show_vram) { add(" "); add(label_cell("VRAM", vram_width, true)); }
+			if (show_bus) { add(" "); add(label_cell("BUS", bus_width, true)); }
+			if (used < available) add(string(available - used, ' '));
+			out += Fx::reset;
+
+			const int visible_rows = rect.height - 1;
+			for (int i = 0; i < visible_rows and i < gpu_count; i++) {
+				string line = Mv::to(inner_y + rect.y + 1 + i, text_x);
+				used = 0;
+				auto append_plain = [&](const string& text) { line += text; used += display_width(text); };
+				auto append_text = [&](const string& text, int wanted, const string& color, bool right = true, bool bold = false) {
+					if (not color.empty()) line += color;
+					if (bold) line += Fx::b;
+					line += right ? pad_left(text, wanted) : pad_right(text, wanted);
+					if (bold) line += Fx::ub;
+					line += Fx::reset;
+					used += wanted;
+				};
+				append_text(to_string(i), index_width, Theme::c("inactive_fg"));
+				append_plain(" ");
+				append_text(rows[i].name, name_width, Theme::c("main_fg"), false, true);
+				if (show_uuid) {
+					append_plain(" ");
+					append_text(rows[i].has_uuid ? rows[i].uuid : "-", 8, Theme::c("inactive_fg"), false);
+				}
+				if (show_temp) {
+					append_plain(" ");
+					append_text(rows[i].has_temp ? rows[i].temp : "-", temp_width,
+						rows[i].has_temp ? gradient_color("temp", rows[i].temp_level) : Theme::c("inactive_fg"));
+				}
+				if (show_compute) {
+					append_plain(" ");
+					append_text(has_compute[i] ? to_string(compute[i]) + "%" : "-", compute_width,
+						has_compute[i] ? gradient_color("cpu", static_cast<int>(compute[i])) : Theme::c("inactive_fg"));
+				}
+				if (show_vram) {
+					append_plain(" ");
+					append_text(has_vram[i] ? to_string(vram[i]) + "%" : "-", vram_width,
+						has_vram[i] ? gradient_color("used", static_cast<int>(vram[i])) : Theme::c("inactive_fg"));
+				}
+				if (show_bus) {
+					append_plain(" ");
+					append_text(has_bus[i] ? to_string(bus[i]) + "%" : "-", bus_width,
+						has_bus[i] ? gradient_color("free", static_cast<int>(bus[i])) : Theme::c("inactive_fg"));
+				}
+				if (used < available) append_plain(string(available - used, ' '));
+				out += line + Fx::reset;
+			}
+			// Clear unused rows inside the region.
+			for (int i = max(0, gpu_count); i < visible_rows; i++)
+				out += Mv::to(inner_y + rect.y + 1 + i, text_x) + string(available, ' ') + Fx::reset;
+			return out;
+		}
+
+	} // namespace
+
+	string draw(const vector<gpu_info>& gpus, bool force_redraw, bool data_same) {
+		(void) data_same;
+		(void) force_redraw;
+		if (Runner::stopping) return "";
+		if (width < 4 or height < 3) return "";
+		if (gpus.empty()) return "";
+
+		string out = Draw::createBox(x, y, width, height, Theme::c("cpu_box"), true, "gpu", "", 5);
+		const int inner_x = x + 1, inner_y = y + 1;
+		const int inner_w = width - 2, inner_h = height - 2;
+		const auto panel = GpuPanel::compute_layout(inner_w, inner_h, static_cast<int>(gpus.size()));
+		if (panel.mode == GpuPanel::Mode::None) return out + Fx::reset;
+
+		string graph_symbol;
+		const auto style = parse_style(Config::getS("graph_symbol_gpu"), graph_symbol);
+		const bool show_temps = Config::getB("check_temp");
+		const auto custom = custom_names();
+		const auto rows = collect_row_fields(gpus, custom, Config::getS("temp_scale"), show_temps);
+
+		if (panel.mode == GpuPanel::Mode::Compact) {
+			out += draw_compact_list(gpus, rows, panel.list, inner_x, inner_y);
+			return out + Fx::reset;
+		}
+
+		auto render_radial = [&](const GpuPanel::Rect& rect, const string& title,
+				const vector<long long>& values, const vector<bool>& valid, const string& gradient) {
+			if (rect.height < 2 or rect.width < 4) return;
+			string part;
+			const int title_len = static_cast<int>(title.size());
+			const int title_x = inner_x + rect.x + max(0, (rect.width - title_len) / 2);
+			part += Mv::to(inner_y + rect.y, title_x) + Theme::c("title") + Fx::b + title + Fx::ub + Fx::reset;
+
+			RadialCanvas canvas(rect.width, rect.height - 1, style, gradient);
+			canvas.render(values, valid, true);
+			const auto lines = canvas.lines();
+			for (int row = 0; row < rect.height - 1; row++)
+				part += Mv::to(inner_y + rect.y + 1 + row, inner_x + rect.x) + lines.at(row);
+			out += part;
+		};
+
+		vector<long long> compute_values, vram_values;
+		vector<bool> compute_valid, vram_valid;
+		compute_values.reserve(gpus.size());
+		vram_values.reserve(gpus.size());
+		for (const auto& gpu : gpus) {
+			const bool has_compute = gpu.supported_functions.gpu_utilization and not gpu.gpu_percent.at("gpu-totals").empty();
+			compute_values.push_back(has_compute ? clamp(gpu.gpu_percent.at("gpu-totals").back(), 0LL, 100LL) : 0);
+			compute_valid.push_back(has_compute);
+			const bool has_vram = gpu.supported_functions.mem_used and gpu.supported_functions.mem_total
+				and not gpu.gpu_percent.at("gpu-vram-totals").empty();
+			vram_values.push_back(has_vram ? clamp(gpu.gpu_percent.at("gpu-vram-totals").back(), 0LL, 100LL) : 0);
+			vram_valid.push_back(has_vram);
+		}
+		render_radial(panel.compute, "COMPUTE", compute_values, compute_valid, "cpu");
+		render_radial(panel.vram, "VRAM", vram_values, vram_valid, "used");
+
+		if (panel.mode == GpuPanel::Mode::Horizontal) {
+			for (const int sep : panel.vertical_separators) {
+				if (sep < 0) continue;
+				for (int row = 0; row < inner_h; row++)
+					out += Mv::to(inner_y + row, inner_x + sep) + Theme::c("div_line") + Symbols::v_line;
+			}
+		}
+		else if (panel.mode == GpuPanel::Mode::Vertical) {
+			for (const int sep : panel.horizontal_separators) {
+				if (sep < 0) continue;
+				out += Mv::to(inner_y + sep, inner_x) + Theme::c("div_line") + Symbols::h_line * inner_w;
 			}
 		}
 
-		//? Processes section header
-		//out += Mv::to(b_y+8, b_x) + Theme::c("div_line") + Symbols::div_left + Symbols::h_line + Symbols::title_left + Theme::c("main_fg") + Fx::b + "gpu-proc" + Fx::ub + Theme::c("div_line")
-		//	+ Symbols::title_right + Symbols::h_line*(b_width/2-12) + Symbols::div_down + Symbols::h_line*(b_width/2-2) + Symbols::div_right;
-
-		//? PCIe link throughput
-		// Negative RX/TX means that they are manually disabled, not that they are unsupported
-		if (gpu.supported_functions.pcie_txrx and not (gpu.pcie_rx < 0 or gpu.pcie_tx < 0)) {
-			string tx_string = floating_humanizer(gpu.pcie_tx, 0, 1, 0, 1);
-			string rx_string = floating_humanizer(gpu.pcie_rx, 0, 1, 0, 1);
-			out += Mv::to(b_y + height - 3, b_x+2) + Theme::c("div_line")
-				+ Symbols::title_left_down + Theme::c("title") + Fx::b + "TX:" + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::h_line*(b_width/2-9-tx_string.size())
-				+ Symbols::title_left_down + Theme::c("title") + Fx::b + tx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used ? Symbols::div_down : Symbols::h_line)
-				+ Symbols::title_left_down + Theme::c("title") + Fx::b + "RX:" + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::h_line*(b_width/2+b_width%2-9-rx_string.size())
-				+ Symbols::title_left_down + Theme::c("title") + Fx::b + rx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::round_right_down;
+		if (panel.list.width >= 4 and panel.list.height >= 2) {
+			const int available = panel.list.width - 2;
+			const auto widths = rich_list_widths(rows, available);
+			out += draw_rich_list(gpus, rows, widths, panel.list, inner_x, inner_y, graph_symbol);
 		}
 
-		redraw[index] = false;
 		return out + Fx::reset;
 	}
 
 }
 #endif
+
 
 namespace Mem {
 	int width_p = 45, height_p = 40;
@@ -2277,61 +2883,97 @@ namespace Draw {
 		Cpu::redraw = Mem::redraw = Net::redraw = Proc::redraw = true;
 
 		Cpu::shown = boxes.contains("cpu");
+		Mem::shown = boxes.contains("mem");
+		Net::shown = boxes.contains("net");
+		Proc::shown = boxes.contains("proc");
 	#ifdef GPU_SUPPORT
-		Gpu::box.clear();
+		Gpu::x = 1;
+		Gpu::y = 1;
 		Gpu::width = 0;
-		Gpu::shown_panels.clear();
+		Gpu::height = 0;
+		Gpu::total_height = 0;
+		Gpu::shown = false;
 		if (Gpu::count > 0) {
 			std::istringstream iss(boxes, std::istringstream::in);
 			string current;
 			while (iss >> current) {
-				if (current.starts_with("gpu"))
-					Gpu::shown_panels.push_back(current.back()-'0');
+				if (current == "gpu" or current.starts_with("gpu")) {
+					Gpu::shown = true;
+					break;
+				}
 			}
 		}
-		Gpu::shown = Gpu::shown_panels.size();
+	#endif
 
-		// Calculate the minimum possible GPU height, store in total_height
-		// The actual total_height value will of course be overwritten later
-		Gpu::total_height = 0;
-		for (int i = 0; i < Gpu::shown; i++) {
-			using namespace Gpu;
-			total_height += 4 + gpu_b_height_offsets[shown_panels[i]];
+	#ifdef GPU_SUPPORT
+		const bool bottom_shown = Mem::shown or Net::shown or Proc::shown;
+		const bool gpu_band_shown = Gpu::shown;
+		// Inline GPU information in the CPU box
+		const int gpus_extra_height =
+			Config::getS("show_gpu_info") == "On" ? Gpu::count
+			: Config::getS("show_gpu_info") == "Auto" ? (Gpu::shown ? 0 : Gpu::count)
+			: 0;
+	#else
+		constexpr int gpus_extra_height = 0;
+		constexpr bool gpu_band_shown = false;
+	#endif
+
+		//* Reserve vertical space for the CPU and GPU bands, leaving the rest for mem/net/proc.
+		if (Cpu::shown) {
+			if (trim(boxes) == "cpu") Cpu::height = Term::height;
+			else Cpu::height = max(8, (int)ceil((double)Term::height * Cpu::height_p / 100));
+			if (gpus_extra_height > 0 and Cpu::height + gpus_extra_height <= Term::height)
+				Cpu::height += gpus_extra_height;
+			Cpu::height = min(Cpu::height, static_cast<int>(Term::height));
+			Cpu::y = cpu_bottom ? Term::height - Cpu::height + 1 : 1;
+		}
+
+	#ifdef GPU_SUPPORT
+		if (Gpu::shown) {
+			const int available_above_bottom = Term::height - (Cpu::shown ? Cpu::height : 0);
+			if (not bottom_shown) {
+				Gpu::height = max(3, available_above_bottom);
+			}
+			else {
+				const int left_min = (Mem::shown ? Mem::min_height : 0) + (Net::shown ? Net::min_height : 0);
+				const int proc_min = Proc::shown ? Proc::min_height : 0;
+				const int bottom_min = max(left_min, proc_min);
+				const int available = max(3, available_above_bottom - bottom_min);
+				const int wanted = 2 + GpuPanel::preferred_inner_height(Gpu::count);
+				Gpu::height = available < Gpu::min_height ? available : clamp(wanted, Gpu::min_height, available);
+			}
+			Gpu::x = 1;
+			Gpu::width = Term::width;
+			Gpu::y = (Cpu::shown and cpu_bottom) ? Term::height - Cpu::height - Gpu::height + 1
+				: (Cpu::shown ? Cpu::y + Cpu::height : 1);
+			Gpu::total_height = Gpu::height;
 		}
 	#endif
-		Mem::shown = boxes.contains("mem");
-		Net::shown = boxes.contains("net");
-		Proc::shown = boxes.contains("proc");
+
+	#ifdef GPU_SUPPORT
+		const int gpu_band_bottom = gpu_band_shown ? Gpu::y + Gpu::height : 0;
+		const int gpu_band_height = gpu_band_shown ? Gpu::height : 0;
+	#else
+		constexpr int gpu_band_bottom = 0, gpu_band_height = 0;
+	#endif
+		// Top row of the region shared by mem/net/proc.
+		const int bottom_start_y = (Cpu::shown and cpu_bottom) ? 1
+			: (gpu_band_shown and not (Cpu::shown and cpu_bottom)) ? gpu_band_bottom
+			: (Cpu::shown ? Cpu::y + Cpu::height : 1);
+		const int bottom_height = max(0, Term::height - (Cpu::shown ? Cpu::height : 0) - gpu_band_height);
 
 		//* Calculate and draw cpu box outlines
 		if (Cpu::shown) {
 			using namespace Cpu;
-		#ifdef GPU_SUPPORT
-			// inline GPU information
-			int gpus_extra_height =
-				Config::getS("show_gpu_info") == "On" ? Gpu::count
-				: Config::getS("show_gpu_info") == "Auto" ? Gpu::count - Gpu::shown
-				: 0;
-		#endif
             const bool show_temp = (Config::getB("check_temp") and got_sensors);
 			width = round((double)Term::width * width_p / 100);
-		#ifdef GPU_SUPPORT
-			if (Gpu::shown != 0 and not (Mem::shown or Net::shown or Proc::shown)) {
-				height = Term::height - Gpu::total_height - gpus_extra_height;
-			} else {
-				height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p/(Gpu::shown+1) + (Gpu::shown != 0)*5) / 100));
-			}
-			if (height <= Term::height-gpus_extra_height) height += gpus_extra_height;
-		#else
-			height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p) / 100));
-		#endif
 			x = 1;
-			y = cpu_bottom ? Term::height - height + 1 : 1;
+			y = Cpu::y;
 
 		#ifdef GPU_SUPPORT
-			b_columns = max(2, (int)ceil((double)(Shared::coreCount + 1) / (height - gpus_extra_height - 5)));
+			b_columns = max(2, (int)ceil((double)(Shared::coreCount + 1) / max(1, height - gpus_extra_height - 5)));
 		#else
-			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / (height - 5)));
+			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / max(1, height - 5)));
 		#endif
 			if (b_columns * (21 + 12 * show_temp) < width - (width / 3)) {
 				b_column_size = 2;
@@ -2376,56 +3018,6 @@ namespace Draw {
 			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title);
 		}
 
-	#ifdef GPU_SUPPORT
-		//* Calculate and draw gpu box outlines
-		if (Gpu::shown != 0) {
-			using namespace Gpu;
-			x_vec.resize(shown); y_vec.resize(shown);
-			b_x_vec.resize(shown); b_y_vec.resize(shown);
-			b_height_vec.resize(shown);
-			box.resize(shown);
-			graph_upper_vec.resize(shown); graph_lower_vec.resize(shown);
-			temp_graph_vec.resize(shown);
-			mem_used_graph_vec.resize(shown); mem_util_graph_vec.resize(shown);
-			gpu_meter_vec.resize(shown);
-			pwr_meter_vec.resize(shown);
-			enc_meter_vec.resize(shown);
-			redraw.resize(shown);
-			total_height = 0;
-			for (auto i = 0; i < shown; ++i) {
-				redraw[i] = true;
-				int height = 0;
-				width = Term::width;
-				if (Cpu::shown)
-					if (not (Mem::shown or Net::shown or Proc::shown))
-						height = min_height;
-					else height = Cpu::height;
-				else
-					if (not (Mem::shown or Net::shown or Proc::shown))
-						height = (Term::height - total_height) / (Gpu::shown - i) + (i == 0) * ((Term::height - total_height) % (Gpu::shown - i));
-					else
-						height = max(min_height, (int)ceil((double)Term::height * height_p/Gpu::shown / 100));
-
-				b_height_vec[i] = gpu_b_height_offsets[shown_panels[i]] + 2;
-				height += (height+Cpu::height == Term::height-1);
-				height = max(height, b_height_vec[i] + 2);
-				x_vec[i] = 1; y_vec[i] = 1 + total_height + (not Config::getB("cpu_bottom"))*Cpu::shown*Cpu::height;
-				box[i] = createBox(x_vec[i], y_vec[i], width, height, Theme::c("cpu_box"), true, std::string("gpu") + (char)(shown_panels[i]+'0'), "", (shown_panels[i]+5)%10); // TODO gpu_box
-				b_width = clamp(width/2, min_width, 65);
-				total_height += height;
-
-				//? Main statistics box
-				b_x_vec[i] = x_vec[i] + width - b_width - 1;
-				b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
-
-				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
-				if (name.empty()) name = gpu_names[shown_panels[i]];
-
-				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
-				b_height_vec[i] = height - 2;
-			}
-		}
-	#endif
 
 		//* Calculate and draw mem box outlines
 		if (Mem::shown) {
@@ -2442,15 +3034,9 @@ namespace Draw {
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
 			if (mem_below_net and Net::shown)
-		#ifdef GPU_SUPPORT
-				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
+				y = bottom_start_y + bottom_height - height;
 			else
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height;
-		#else
-				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
-			else
-				y = cpu_bottom ? 1 : Cpu::height + 1;
-		#endif
+				y = bottom_start_y;
 
 			if (show_disks) {
 				mem_width = ceil((double)(width - 3) / 2);
@@ -2506,13 +3092,9 @@ namespace Draw {
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1 : 1;
 			if (mem_below_net and Mem::shown)
-			#ifdef GPU_SUPPORT
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height;
-			#else
-				y = cpu_bottom ? 1 : Cpu::height + 1;
-			#endif
+				y = bottom_start_y;
 			else
-				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
+				y = bottom_start_y + bottom_height - height;
 
 			b_width = (width > 45) ? 27 : 19;
 			b_height = (height > 10) ? 9 : height - 2;
@@ -2539,11 +3121,7 @@ namespace Draw {
 			height = Term::height - Cpu::height;
 		#endif
 			x = proc_left ? 1 : Term::width - width + 1;
-		#ifdef GPU_SUPPORT
-			y = ((cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1) + Gpu::total_height;
-		#else
-			y = (cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1;
-		#endif
+			y = bottom_start_y;
 			select_max = height - 3;
 			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "proc", "", 4);
 		}
