@@ -125,18 +125,25 @@ namespace Term {
 		const bool gpu = Gpu::count > 0 and (boxes.contains("gpu") or boxes.contains("gpu0") or boxes.contains("gpu1"));
 	#endif
         int width = 0;
-		//? Lower area: one column for mem, and one column stacking net above proc.
-		if (mem) width += Mem::min_width;
-		if (net or proc) width += std::max(proc ? Proc::min_width : 0, net ? Mem::min_width : 0);
+		int lower_min_height = 0;
+		//? Lower area: mem, net and proc side by side when they fit, otherwise mem beside a stacked net/proc column.
+		const bool lower_fallback = mem and net and proc and Term::width < LowerLayout::three_col_min_width;
+		if (lower_fallback) {
+			width = Mem::min_width + std::max(LowerLayout::net_min_width, Proc::min_width);
+			lower_min_height = std::max(Mem::min_height, Net::min_height + Proc::min_height);
+		}
+		else {
+			if (mem) width += Mem::min_width;
+			if (net) width += LowerLayout::net_min_width;
+			if (proc) width += Proc::min_width;
+			lower_min_height = std::max({mem ? Mem::min_height : 0, net ? Net::min_height : 0, proc ? Proc::min_height : 0});
+		}
 		if (cpu and width < Cpu::min_width) width = Cpu::min_width;
 	#ifdef GPU_SUPPORT
 		if (gpu and width < Gpu::min_width) width = Gpu::min_width;
 	#endif
 
-		int height = (cpu ? Cpu::min_height : 0);
-		const int mem_min_height = mem ? Mem::min_height : 0;
-		const int right_min_height = (net ? Net::min_height : 0) + (proc ? Proc::min_height : 0);
-		height += std::max(mem_min_height, right_min_height);
+		int height = (cpu ? Cpu::min_height : 0) + lower_min_height;
 	#ifdef GPU_SUPPORT
 		if (gpu) height += Gpu::min_height;
 	#endif

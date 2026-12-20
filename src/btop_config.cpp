@@ -141,7 +141,7 @@ namespace Config {
 
 		{"proc_info_smaps",		"#* Use /proc/[pid]/smaps for memory information in the process info box (very slow but more accurate)"},
 
-		{"proc_left",			"#* Show the net and proc column on the left side and mem on the right."},
+		{"proc_left",			"#* Show the net and proc boxes before mem in the lower row."},
 
 		{"proc_filter_kernel",  "#* (Linux) Filter processes tied to the Linux kernel(similar behavior to htop)."},
 

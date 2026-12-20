@@ -1056,8 +1056,9 @@ namespace Cpu {
 namespace Gpu {
 	int min_width = 44, min_height = 7;
 	int x = 1, y = 1, width = 44, height = 7, total_height = 0;
-	bool shown = false;
+	bool shown = false, redraw = true;
 	int count = 0;
+	string box;
 
 	namespace {
 
@@ -1163,7 +1164,13 @@ namespace Gpu {
 			if (graph_width < 1) return "";
 			deque<long long> data = history.empty() ? deque<long long>{0} : history;
 			Draw::Graph graph(graph_width, 1, gradient, data, symbol, false, false, max_value, 0);
-			return graph(data, true);
+			auto line = graph(data, true);
+			//? Draw::Graph pads blank cells with cursor-forward moves. Turn them into real spaces so
+			//? overwriting an existing panel row erases old glyphs instead of leaving ghosts behind.
+			const auto forward = Mv::r(1);
+			for (size_t pos = line.find(forward); pos != string::npos; pos = line.find(forward, pos + 1))
+				line.replace(pos, forward.size(), " ");
+			return line;
 		}
 
 		auto gradient_color(const string& gradient, int level) -> const string& {
@@ -1777,16 +1784,26 @@ namespace Gpu {
 
 	string draw(const vector<gpu_info>& gpus, bool force_redraw, bool data_same) {
 		(void) data_same;
-		(void) force_redraw;
 		if (Runner::stopping) return "";
 		if (width < 4 or height < 3) return "";
 		if (gpus.empty()) return "";
+		if (force_redraw) redraw = true;
 
-		string out = Draw::createBox(x, y, width, height, Theme::c("cpu_box"), true, "gpu", "", 5);
+		//* Paint the cleared box only when the layout changed. Re-blanking the whole panel every
+		//* update makes terminals flash before the dynamic content is drawn on top.
+		string out;
+		if (redraw) {
+			if (box.empty())
+				box = Draw::createBox(x, y, width, height, Theme::c("cpu_box"), true, "gpu", "", 5);
+			out += box;
+		}
 		const int inner_x = x + 1, inner_y = y + 1;
 		const int inner_w = width - 2, inner_h = height - 2;
 		const auto panel = GpuPanel::compute_layout(inner_w, inner_h, static_cast<int>(gpus.size()));
-		if (panel.mode == GpuPanel::Mode::None) return out + Fx::reset;
+		if (panel.mode == GpuPanel::Mode::None) {
+			redraw = false;
+			return out + Fx::reset;
+		}
 
 		string graph_symbol;
 		const auto style = parse_style(Config::getS("graph_symbol_gpu"), graph_symbol);
@@ -1796,6 +1813,7 @@ namespace Gpu {
 
 		if (panel.mode == GpuPanel::Mode::Compact) {
 			out += draw_compact_list(gpus, rows, panel.list, inner_x, inner_y);
+			redraw = false;
 			return out + Fx::reset;
 		}
 
@@ -1851,6 +1869,7 @@ namespace Gpu {
 			out += draw_rich_list(gpus, rows, widths, panel.list, inner_x, inner_y, graph_symbol);
 		}
 
+		redraw = false;
 		return out + Fx::reset;
 	}
 
@@ -2442,16 +2461,25 @@ namespace Proc {
 			for (const auto& key : {"t", "K", "k", "s", "N", "F", "enter", "info_enter"})
 				if (Input::mouse_mappings.contains(key)) Input::mouse_mappings.erase(key);
 
-			//? Adapt sizes of text fields
+			//? Adapt sizes of text fields. The command column is deliberately capped
+			//? so the processes panel stays readable when it shares the lower row.
+			const int graph_extra = show_graphs ? 0 : 5;
 			user_size = (width < 75 ? 5 : 10);
 			thread_size = (width < 75 ? - 1 : 4);
-			prog_size = (width > 70 ? 16 : ( width > 55 ? 8 : width - user_size - thread_size - 33));
-			cmd_size = (width > 55 ? width - prog_size - user_size - thread_size - 33 : -1);
-			tree_size = width - user_size - thread_size - 23;
-			if (not show_graphs) {
-				cmd_size += 5;
-				tree_size += 5;
+			const int field_budget = width - user_size - thread_size - 33 + graph_extra;
+			if (field_budget >= 6) {
+				constexpr int max_command_width = 14;
+				int command_width = clamp(field_budget / 2, 2, max_command_width);
+				if (field_budget - command_width < 4)
+					command_width = max(2, field_budget - 4);
+				cmd_size = command_width;
+				prog_size = max(2, field_budget - command_width);
 			}
+			else {
+				cmd_size = -1;
+				prog_size = max(3, field_budget);
+			}
+			tree_size = width - user_size - thread_size - 23 + graph_extra;
 
 			//? Detailed box
 			if (show_detailed) {
@@ -2925,6 +2953,8 @@ namespace Draw {
 		Gpu::height = 0;
 		Gpu::total_height = 0;
 		Gpu::shown = false;
+		Gpu::redraw = true;
+		Gpu::box.clear();
 		if (Gpu::count > 0) {
 			std::istringstream iss(boxes, std::istringstream::in);
 			string current;
@@ -2950,16 +2980,29 @@ namespace Draw {
 		constexpr bool gpu_band_shown = false;
 	#endif
 
-		//* The lower area has two columns: mem on one side, net above proc on the other.
-		const int mem_col_min = Mem::shown ? Mem::min_height : 0;
-		const int right_col_min = (Net::shown ? Net::min_height : 0) + (Proc::shown ? Proc::min_height : 0);
-		[[maybe_unused]] const int bottom_min = max(mem_col_min, right_col_min);
-		const int mem_col_pref = Mem::shown ? max(Mem::min_height, 11) : 0;
-		int right_col_pref = 0;
-		if (Net::shown and Proc::shown) right_col_pref = 8 + 11;
-		else if (Proc::shown) right_col_pref = 11;
-		else if (Net::shown) right_col_pref = 8;
-		[[maybe_unused]] const int bottom_pref = max(mem_col_pref, right_col_pref);
+		//* Lower panels sit side by side when there is room: mem, then net, then proc.
+		//* On narrow terminals the three fall back to mem beside a stacked net/proc column.
+		const bool lower_stack_fallback = Mem::shown and Net::shown and Proc::shown
+			and Term::width < LowerLayout::three_col_min_width;
+		[[maybe_unused]] int bottom_min = 0, bottom_pref = 0;
+		if (lower_stack_fallback) {
+			bottom_min = max(Mem::shown ? Mem::min_height : 0,
+				(Net::shown ? Net::min_height : 0) + (Proc::shown ? Proc::min_height : 0));
+			bottom_pref = max(Mem::shown ? LowerLayout::mem_preferred_height : 0,
+				(Net::shown ? LowerLayout::net_preferred_height : 0) + (Proc::shown ? LowerLayout::proc_preferred_height : 0));
+		}
+		else {
+			bottom_min = max({
+				Mem::shown ? Mem::min_height : 0,
+				Net::shown ? Net::min_height : 0,
+				Proc::shown ? Proc::min_height : 0,
+			});
+			bottom_pref = max({
+				Mem::shown ? LowerLayout::mem_preferred_height : 0,
+				Net::shown ? LowerLayout::net_preferred_height : 0,
+				Proc::shown ? LowerLayout::proc_preferred_height : 0,
+			});
+		}
 
 		//* Calculate and draw cpu box outlines
 		if (Cpu::shown) {
@@ -3124,6 +3167,7 @@ namespace Draw {
 			Gpu::y = (Cpu::shown and cpu_bottom) ? Term::height - Cpu::height - Gpu::height + 1
 				: (Cpu::shown ? Cpu::y + Cpu::height : 1);
 			Gpu::total_height = Gpu::height;
+			Gpu::box = createBox(Gpu::x, Gpu::y, Gpu::width, Gpu::height, Theme::c("cpu_box"), true, "gpu", "", 5);
 		}
 	#endif
 
@@ -3139,12 +3183,95 @@ namespace Draw {
 			: (Cpu::shown ? Cpu::y + Cpu::height : 1);
 		const int bottom_height = max(0, Term::height - (Cpu::shown ? Cpu::height : 0) - gpu_band_height);
 
-		//* The lower area: mem on one side, net above proc on the other (swapped when proc_left).
-		const bool stack_shown = Net::shown or Proc::shown;
-		const int mem_col_width = (Mem::shown and stack_shown)
-			? static_cast<int>(round((double)Term::width * Mem::width_p / 100)) : 0;
-		const int stack_width = stack_shown ? static_cast<int>(Term::width) - (Mem::shown ? mem_col_width : 0) : 0;
-		const int stack_x = (proc_left and Mem::shown) ? 1 : ((Mem::shown and stack_shown) ? mem_col_width + 1 : 1);
+		//* Work out the lower box rectangles. They sit side by side when possible, with net before proc.
+		int mem_box_x = 1, mem_box_w = static_cast<int>(Term::width), mem_box_h = bottom_height;
+		int net_box_x = 1, net_box_y = bottom_start_y, net_box_w = 0, net_box_h = 0;
+		int proc_box_x = 1, proc_box_y = bottom_start_y, proc_box_w = 0, proc_box_h = 0;
+
+		if (lower_stack_fallback) {
+			const int stack_min = max(LowerLayout::net_min_width, Proc::min_width);
+			const int mem_w = clamp(static_cast<int>(round((double)Term::width * Mem::width_p / 100)),
+				Mem::min_width, max(Mem::min_width, static_cast<int>(Term::width) - stack_min));
+			const int stack_w = static_cast<int>(Term::width) - mem_w;
+			const int stack_x = proc_left ? 1 : mem_w + 1;
+			mem_box_x = proc_left ? stack_w + 1 : 1;
+			mem_box_w = mem_w;
+			net_box_x = proc_box_x = stack_x;
+			net_box_w = proc_box_w = stack_w;
+
+			const int max_net = max(1, bottom_height - max(1, Proc::min_height));
+			const int min_net = min(Net::min_height, max_net);
+			const int wanted_net = static_cast<int>(lround(bottom_height * 0.45));
+			net_box_h = clamp(wanted_net, min_net, max_net);
+			proc_box_h = bottom_height - net_box_h;
+			net_box_y = bottom_start_y;
+			proc_box_y = bottom_start_y + net_box_h;
+		}
+		else {
+			struct LowerBox { int kind, min_width, weight, x, width; };
+			vector<LowerBox> lower;
+			if (Mem::shown) lower.push_back({ 0, Mem::min_width, 32, 0, 0 });
+			if (Net::shown) lower.push_back({ 1, LowerLayout::net_min_width, 24, 0, 0 });
+			if (Proc::shown) lower.push_back({ 2, Proc::min_width, 44, 0, 0 });
+			if (proc_left and Mem::shown and lower.size() > 1) {
+				//? Keep net before proc while moving mem to the other end.
+				const auto mem_it = rng::find_if(lower.begin(), lower.end(), [](const LowerBox& box) { return box.kind == 0; });
+				if (mem_it != lower.end()) {
+					const LowerBox mem_box = *mem_it;
+					lower.erase(mem_it);
+					lower.push_back(mem_box);
+				}
+			}
+
+			int total_min = 0, total_weight = 0;
+			for (const auto& box : lower) {
+				total_min += box.min_width;
+				total_weight += box.weight;
+			}
+			const int total_width = static_cast<int>(Term::width);
+			if (total_width >= total_min) {
+				const int extra = total_width - total_min;
+				int used_extra = 0;
+				for (size_t i = 0; i < lower.size(); i++) {
+					const int add = (i + 1 == lower.size()) ? extra - used_extra
+						: extra * lower.at(i).weight / max(1, total_weight);
+					lower.at(i).width = lower.at(i).min_width + max(0, add);
+					used_extra += max(0, add);
+				}
+			}
+			else {
+				int used_width = 0;
+				for (size_t i = 0; i < lower.size(); i++) {
+					const int remaining = lower.size() - i;
+					const int box_width = (remaining == 1) ? total_width - used_width
+						: max(1, total_width * lower.at(i).min_width / max(1, total_min));
+					lower.at(i).width = box_width;
+					used_width += box_width;
+				}
+			}
+
+			int cursor_x = 1;
+			for (auto& box : lower) {
+				box.x = cursor_x;
+				cursor_x += box.width;
+				if (box.kind == 0) {
+					mem_box_x = box.x;
+					mem_box_w = box.width;
+				}
+				else if (box.kind == 1) {
+					net_box_x = box.x;
+					net_box_y = bottom_start_y;
+					net_box_w = box.width;
+					net_box_h = bottom_height;
+				}
+				else {
+					proc_box_x = box.x;
+					proc_box_y = bottom_start_y;
+					proc_box_w = box.width;
+					proc_box_h = bottom_height;
+				}
+			}
+		}
 
 		//* Calculate and draw mem box outlines
 		if (Mem::shown) {
@@ -3153,9 +3280,9 @@ namespace Draw {
 			auto swap_disk = Config::getB("swap_disk");
 			auto mem_graphs = Config::getB("mem_graphs");
 
-			width = stack_shown ? mem_col_width : static_cast<int>(Term::width);
-			height = bottom_height;
-			x = (proc_left and stack_shown) ? static_cast<int>(Term::width) - width + 1 : 1;
+			width = mem_box_w;
+			height = mem_box_h;
+			x = mem_box_x;
 			y = bottom_start_y;
 
 			if (show_disks) {
@@ -3201,25 +3328,13 @@ namespace Draw {
 			}
 		}
 
-		//* Split the right-hand column: network on top, a shorter processes panel below it.
-		int net_height = 0, proc_height = 0;
-		if (Net::shown and Proc::shown) {
-			const int max_net = max(1, bottom_height - max(1, Proc::min_height));
-			const int min_net = min(Net::min_height, max_net);
-			const int wanted_net = static_cast<int>(lround(bottom_height * 0.45));
-			net_height = clamp(wanted_net, min_net, max_net);
-			proc_height = bottom_height - net_height;
-		}
-		else if (Net::shown) net_height = bottom_height;
-		else if (Proc::shown) proc_height = bottom_height;
-
 		//* Calculate and draw net box outlines
 		if (Net::shown) {
 			using namespace Net;
-			width = stack_width;
-			height = net_height;
-			x = stack_x;
-			y = bottom_start_y;
+			width = net_box_w;
+			height = net_box_h;
+			x = net_box_x;
+			y = net_box_y;
 
 			b_width = (width > 45) ? 27 : 19;
 			b_height = (height > 10) ? 9 : max(1, height - 2);
@@ -3239,10 +3354,10 @@ namespace Draw {
 		//* Calculate and draw proc box outlines
 		if (Proc::shown) {
 			using namespace Proc;
-			width = stack_width;
-			height = proc_height;
-			x = stack_x;
-			y = bottom_start_y + (Net::shown ? net_height : 0);
+			width = proc_box_w;
+			height = proc_box_h;
+			x = proc_box_x;
+			y = proc_box_y;
 			select_max = height - 3;
 			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "proc", "", 4);
 		}

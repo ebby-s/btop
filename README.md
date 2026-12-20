@@ -1413,7 +1413,7 @@ proc_cpu_graphs = true
 #* Use /proc/[pid]/smaps for memory information in the process info box (very slow but more accurate)
 proc_info_smaps = false
 
-#* Show the net and proc column on the left side and mem on the right.
+#* Show the net and proc boxes before the mem box in the lower row.
 proc_left = false
 
 #* (Linux) Filter processes tied to the Linux kernel(similar behavior to htop).

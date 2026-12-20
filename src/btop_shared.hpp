@@ -60,6 +60,17 @@ void banner_gen();
 
 extern void clean_quit(int sig);
 
+namespace LowerLayout {
+	//? Minimum widths for the lower boxes when placed side by side.
+	inline constexpr int net_min_width = 28;
+	inline constexpr int three_col_min_width = 112; // mem + net + proc minimums plus breathing room
+
+	//? Preferred heights of the lower panels; the gpu panel receives everything above them.
+	inline constexpr int mem_preferred_height = 12;
+	inline constexpr int net_preferred_height = 10;
+	inline constexpr int proc_preferred_height = 12;
+}
+
 namespace Global {
 	extern const vector<array<string, 2>> Banner_src;
 	extern const string Version;
@@ -111,8 +122,9 @@ namespace Shared {
 #if defined(GPU_SUPPORT)
 
 namespace Gpu {
+	extern string box;
 	extern int x, y, width, height, total_height, min_width, min_height;
-	extern bool shown;
+	extern bool shown, redraw;
 	extern int count;
 	extern vector<string> gpu_names;
 	extern long long gpu_pwr_total_max;
