@@ -1262,8 +1262,8 @@ namespace Gpu {
 				: columns(max(1, w)), rows(max(1, h)), style(style), gradient(std::move(gradient)),
 				  cells(static_cast<size_t>(max(1, w)) * max(1, h)) {}
 
-			void render(const vector<long long>& values, const vector<bool>& valid, bool draw_labels) {
-				const int gpu_count = static_cast<int>(values.size());
+			void render(const vector<const deque<long long>*>& histories, bool draw_labels) {
+				const int gpu_count = static_cast<int>(histories.size());
 				if (gpu_count <= 0) return;
 
 				const double center_x = columns / 2.0;
@@ -1273,9 +1273,13 @@ namespace Gpu {
 				const double radius = min(columns / 2.0 - pad_x, rows - pad_y);
 				if (radius < 1.0) return;
 
-				const double inner = radius * 0.08;
 				const double slot = 2.0 * pi / gpu_count;
-				const double gap = gpu_count > 1 ? 0.13 : 0.0;
+				//? Leave a constant gap between GPU sectors; the remaining slot width represents 100%.
+				const double usable_half_slot = slot * 0.5 * (gpu_count > 1 ? 0.86 : 0.95);
+				//? Number of distinct time rings that fit along the radius for this dot resolution.
+				const double ring_step = style == SymbolStyle::Braille ? 0.5
+					: (style == SymbolStyle::Block ? 0.75 : 1.5);
+				const int max_rings = max(2, min(256, static_cast<int>(radius / ring_step)));
 
 				auto classify = [&](double px, double py, int& level) -> int {
 					const double dx = px - center_x;
@@ -1283,18 +1287,29 @@ namespace Gpu {
 					const double dist = std::hypot(dx, dy);
 					if (dist > radius + 0.2) return 0;
 
-					if (dist >= inner and dist <= radius) {
+					if (dist <= radius) {
 						double angle = std::atan2(dx, -dy);
 						if (angle < 0) angle += 2.0 * pi;
 						if (angle >= 2.0 * pi) angle = 0;
-						int index = clamp(static_cast<int>(angle / slot), 0, gpu_count - 1);
-						const double fraction = angle / slot - index;
-						const bool in_wedge = gpu_count == 1 or (fraction >= gap and fraction <= 1.0 - gap);
-						const long long value = valid.at(index) ? clamp(values.at(index), 0LL, 100LL) : 0LL;
-						const double outer = inner + (radius - inner) * static_cast<double>(value) / 100.0;
-						if (in_wedge and value > 0 and dist <= outer) {
-							level = clamp(static_cast<int>(std::lround(100.0 * (dist - inner) / max(0.001, radius - inner))), 0, 100);
-							return 2;
+						const int index = clamp(static_cast<int>(angle / slot), 0, gpu_count - 1);
+						const auto* history = histories.at(index);
+						if (history != nullptr and not history->empty()) {
+							const int visible = min(static_cast<int>(history->size()), max_rings);
+							//? The outer edge is the newest sample; moving toward the center walks back in time.
+							const double radial = clamp(dist / radius, 0.0, 1.0);
+							const int age = clamp(static_cast<int>((1.0 - radial) * visible), 0, visible - 1);
+							const long long value = clamp(history->at(history->size() - 1 - age), 0LL, 100LL);
+							if (value > 0) {
+								const double center_angle = slot * (index + 0.5);
+								double delta = angle - center_angle;
+								while (delta > pi) delta -= 2.0 * pi;
+								while (delta < -pi) delta += 2.0 * pi;
+								const double arc_half_width = usable_half_slot * static_cast<double>(value) / 100.0;
+								if (std::abs(delta) <= arc_half_width) {
+									level = static_cast<int>(value);
+									return 2;
+								}
+							}
 						}
 					}
 					if (dist >= radius - 0.45 and dist <= radius + 0.2) return 1;
@@ -1818,7 +1833,7 @@ namespace Gpu {
 		}
 
 		auto render_radial = [&](const GpuPanel::Rect& rect, const string& title,
-				const vector<long long>& values, const vector<bool>& valid, const string& gradient) {
+				const vector<const deque<long long>*>& histories, const string& gradient) {
 			if (rect.height < 2 or rect.width < 4) return;
 			string part;
 			const int title_len = static_cast<int>(title.size());
@@ -1826,28 +1841,26 @@ namespace Gpu {
 			part += Mv::to(inner_y + rect.y, title_x) + Theme::c("title") + Fx::b + title + Fx::ub + Fx::reset;
 
 			RadialCanvas canvas(rect.width, rect.height - 1, style, gradient);
-			canvas.render(values, valid, true);
+			canvas.render(histories, true);
 			const auto lines = canvas.lines();
 			for (int row = 0; row < rect.height - 1; row++)
 				part += Mv::to(inner_y + rect.y + 1 + row, inner_x + rect.x) + lines.at(row);
 			out += part;
 		};
 
-		vector<long long> compute_values, vram_values;
-		vector<bool> compute_valid, vram_valid;
-		compute_values.reserve(gpus.size());
-		vram_values.reserve(gpus.size());
+		vector<const deque<long long>*> compute_histories, vram_histories;
+		compute_histories.reserve(gpus.size());
+		vram_histories.reserve(gpus.size());
 		for (const auto& gpu : gpus) {
-			const bool has_compute = gpu.supported_functions.gpu_utilization and not gpu.gpu_percent.at("gpu-totals").empty();
-			compute_values.push_back(has_compute ? clamp(gpu.gpu_percent.at("gpu-totals").back(), 0LL, 100LL) : 0);
-			compute_valid.push_back(has_compute);
-			const bool has_vram = gpu.supported_functions.mem_used and gpu.supported_functions.mem_total
-				and not gpu.gpu_percent.at("gpu-vram-totals").empty();
-			vram_values.push_back(has_vram ? clamp(gpu.gpu_percent.at("gpu-vram-totals").back(), 0LL, 100LL) : 0);
-			vram_valid.push_back(has_vram);
+			const auto& compute_history = gpu.gpu_percent.at("gpu-totals");
+			const auto& vram_history = gpu.gpu_percent.at("gpu-vram-totals");
+			const bool has_compute = gpu.supported_functions.gpu_utilization and not compute_history.empty();
+			const bool has_vram = gpu.supported_functions.mem_used and gpu.supported_functions.mem_total and not vram_history.empty();
+			compute_histories.push_back(has_compute ? &compute_history : nullptr);
+			vram_histories.push_back(has_vram ? &vram_history : nullptr);
 		}
-		render_radial(panel.compute, "COMPUTE", compute_values, compute_valid, "cpu");
-		render_radial(panel.vram, "VRAM", vram_values, vram_valid, "used");
+		render_radial(panel.compute, "COMPUTE", compute_histories, "cpu");
+		render_radial(panel.vram, "VRAM", vram_histories, "used");
 
 		if (panel.mode == GpuPanel::Mode::Horizontal) {
 			for (const int sep : panel.vertical_separators) {
@@ -2275,7 +2288,7 @@ namespace Proc {
 	Draw::TextEdit filter;
 	Draw::Graph detailed_cpu_graph;
 	Draw::Graph detailed_mem_graph;
-	int user_size, thread_size, prog_size, cmd_size, tree_size;
+	int user_size, thread_size, prog_size, cmd_size, tree_size, field_gap;
 	int dgraph_x, dgraph_width, d_width, d_x, d_y;
 	bool previous_proc_banner_state = false;
 	atomic<bool> resized (false);
@@ -2467,13 +2480,17 @@ namespace Proc {
 			user_size = (width < 75 ? 5 : 10);
 			thread_size = (width < 75 ? - 1 : 4);
 			const int field_budget = width - user_size - thread_size - 33 + graph_extra;
+			field_gap = 0;
 			if (field_budget >= 6) {
 				constexpr int max_command_width = 14;
+				constexpr int max_program_width = 18;
 				int command_width = clamp(field_budget / 2, 2, max_command_width);
 				if (field_budget - command_width < 4)
 					command_width = max(2, field_budget - 4);
 				cmd_size = command_width;
-				prog_size = max(2, field_budget - command_width);
+				prog_size = clamp(field_budget - command_width, 2, max_program_width);
+				//? Any leftover width becomes a gap between command and the right-hand columns.
+				field_gap = max(0, field_budget - cmd_size - prog_size);
 			}
 			else {
 				cmd_size = -1;
@@ -2651,7 +2668,7 @@ namespace Proc {
 				out += Mv::to(y+1, x+1) + Theme::c("title") + Fx::b
 					+ rjust("Pid:", 8) + ' '
 					+ ljust("Program:", prog_size) + ' '
-					+ (cmd_size > 0 ? ljust("Command:", cmd_size) : "") + ' ';
+					+ (cmd_size > 0 ? ljust("Command:", cmd_size) + ' ' + string(field_gap, ' ') : string(1, ' '));
 			else
 				out += Mv::to(y+1, x+1) + Theme::c("title") + Fx::b
 					+ ljust("Tree:", tree_size) + ' ';
@@ -2781,7 +2798,7 @@ namespace Proc {
 				out += Mv::to(y+2+lc, x+1)
 					+ g_color + rjust(to_string(p.pid), 8) + ' '
 					+ c_color + ljust(p.name, prog_size, true) + ' ' + end
-					+ (cmd_size > 0 ? g_color + ljust(san_cmd, cmd_size, true, p_wide_cmd[p.pid]) + Mv::to(y+2+lc, x+11+prog_size+cmd_size) + ' ' : "");
+					+ (cmd_size > 0 ? g_color + ljust(san_cmd, cmd_size, true, p_wide_cmd[p.pid]) + Mv::to(y+2+lc, x+11+prog_size+cmd_size+field_gap) + ' ' : "");
 			}
 			//? Tree view line
 			else {
