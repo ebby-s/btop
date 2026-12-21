@@ -20,6 +20,7 @@ tab-size = 4
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace GpuPanel {
 
@@ -58,7 +59,8 @@ namespace GpuPanel {
 
 	inline double radial_radius(const Rect& rect) {
 		const double chart_height = std::max(1, rect.height - 1);
-		return std::max(0.0, std::min(rect.width / 2.0 - 3.2, chart_height - 1.8));
+		//? RadialCanvas flattens the vertical axis using a 2.5:1 cell aspect ratio.
+		return std::max(0.0, std::min(rect.width / 2.0 - 3.2, chart_height * 1.25 - 1.8));
 	}
 
 	inline Layout compute_layout(int width, int height, int gpu_count) {
@@ -71,7 +73,7 @@ namespace GpuPanel {
 			and width >= 2 * kMinRadialWidth + 2 + kMinListWidth;
 		if (horizontal_ok) {
 			const int chart_height = height - 1;
-			const int ideal_width = 2 * chart_height + 4;
+			const int ideal_width = static_cast<int>(std::ceil(2.5 * chart_height)) + 3;
 			int radial_width = std::min(ideal_width, std::max(kMinRadialWidth, (width - 2 - kPreferredListWidth) / 2));
 			radial_width = std::min(radial_width, (width - 2 - kMinListWidth) / 2);
 			radial_width = std::max(radial_width, kMinRadialWidth);

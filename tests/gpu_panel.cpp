@@ -89,11 +89,11 @@ TEST(GpuPanelLayout, RespectsMinimumHorizontalWidth) {
 
 TEST(GpuPanelLayout, GivesLongListsMoreWidthWhenPossible) {
 	const auto narrow = GpuPanel::compute_layout(120, 14, 12);
-	const auto wide = GpuPanel::compute_layout(160, 14, 12);
+	const auto wide = GpuPanel::compute_layout(200, 14, 12);
 	ASSERT_EQ(narrow.mode, Mode::Horizontal);
 	ASSERT_EQ(wide.mode, Mode::Horizontal);
 	EXPECT_GE(wide.list.width - narrow.list.width, 20);
-	EXPECT_GE(wide.list.width, 95);
+	EXPECT_GE(wide.list.width, 100);
 }
 
 TEST(GpuPanelLayout, HandlesNoSpace) {

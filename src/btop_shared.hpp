@@ -315,6 +315,14 @@ namespace Mem {
 		vector<string> disks_order;
 	};
 
+	//* Number of disks that Mem::draw will iterate (entries in disks_order that exist in disks)
+	inline int displayed_disk_count(const mem_info& mem) {
+		int count = 0;
+		for (const auto& mount : mem.disks_order)
+			if (mem.disks.contains(mount)) count++;
+		return count;
+	}
+
 	//?* Get total system memory
 	uint64_t get_totalMem();
 
