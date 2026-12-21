@@ -2010,11 +2010,14 @@ namespace Mem {
 					}
 				}
 
-				for (int i = 0; const auto& [name, ignored] : mem.disks) {
+				for (int i = 0; const auto& mount : mem.disks_order) {
 					if (i * 2 > height - 2) break;
-					disk_meters_used[name] = Draw::Meter{disk_meter, "used"};
+					const auto disk = mem.disks.find(mount);
+					if (disk == mem.disks.end() or disk->second.name.empty()) continue;
+					disk_meters_used[mount] = Draw::Meter{disk_meter, "used"};
 					if (cmp_less_equal(mem.disks.size() * 3, height - 1))
-						disk_meters_free[name] = Draw::Meter{disk_meter, "free"};
+						disk_meters_free[mount] = Draw::Meter{disk_meter, "free"};
+					i++;
 				}
 
 				out += Mv::to(y, x + width - 6) + Fx::ub + Theme::c("mem_box") + Symbols::title_left + (io_mode ? Fx::b : "") + Theme::c("hi_fg")
@@ -3191,7 +3194,7 @@ namespace Draw {
 				Gpu::height = max(3, available_above_bottom);
 			}
 			else {
-				const int content_height = 2 + GpuPanel::preferred_inner_height(Gpu::count);
+				const int content_height = 2 * (2 + GpuPanel::preferred_inner_height(Gpu::count));
 				const int max_gpu_height = max(3, available_above_bottom - bottom_min);
 				Gpu::height = min(content_height, max_gpu_height);
 			}

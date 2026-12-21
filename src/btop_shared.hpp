@@ -318,8 +318,10 @@ namespace Mem {
 	//* Number of disks that Mem::draw will iterate (entries in disks_order that exist in disks)
 	inline int displayed_disk_count(const mem_info& mem) {
 		int count = 0;
-		for (const auto& mount : mem.disks_order)
-			if (mem.disks.contains(mount)) count++;
+		for (const auto& mount : mem.disks_order) {
+			const auto disk = mem.disks.find(mount);
+			if (disk != mem.disks.end() and not disk->second.name.empty()) count++;
+		}
 		return count;
 	}
 
