@@ -1194,6 +1194,9 @@ namespace Gpu {
 				" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛",
 				"▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"
 			};
+			//? Vertical size of a terminal cell relative to its width. Using a value above 2 keeps
+			//? the same horizontal radius while flattening the circle to match typical cell shapes.
+			static constexpr double cell_aspect = 2.5;
 
 			int columns, rows;
 			SymbolStyle style;
@@ -1230,7 +1233,7 @@ namespace Gpu {
 					const double py = center_y - std::cos(angle) * label_radius;
 					const auto label = to_string(i);
 					const int label_len = static_cast<int>(label.size());
-					const int row = static_cast<int>(std::floor(py / 2.0));
+					const int row = static_cast<int>(std::floor(py / cell_aspect));
 					const int center_col = static_cast<int>(std::floor(px));
 					const int start = center_col - (label_len - 1) / 2;
 					if (row < 0 or row >= rows or start < 0 or start + label_len > columns) continue;
@@ -1267,7 +1270,7 @@ namespace Gpu {
 				if (gpu_count <= 0) return;
 
 				const double center_x = columns / 2.0;
-				const double center_y = rows; // One terminal row is two columns tall
+				const double center_y = rows * cell_aspect / 2.0;
 				const double pad_x = columns >= 18 ? 3.2 : 1.2;
 				const double pad_y = rows >= 8 ? 1.8 : 0.6;
 				const double radius = min(columns / 2.0 - pad_x, rows - pad_y);
@@ -1328,7 +1331,7 @@ namespace Gpu {
 					for (int gy = 0; gy < rows * 4; gy++) {
 						for (int gx = 0; gx < columns * 2; gx++) {
 							const double px = (gx + 0.5) / 2.0;
-							const double py = (gy + 0.5) / 2.0;
+							const double py = (gy + 0.5) / 4.0 * cell_aspect;
 							int level = 0;
 							const int kind = classify(px, py, level);
 							if (kind != 0)
@@ -1340,7 +1343,7 @@ namespace Gpu {
 					for (int gy = 0; gy < rows * 2; gy++) {
 						for (int gx = 0; gx < columns * 2; gx++) {
 							const double px = (gx + 0.5) / 2.0;
-							const double py = gy + 0.5;
+							const double py = (gy + 0.5) / 2.0 * cell_aspect;
 							int level = 0;
 							const int kind = classify(px, py, level);
 							if (kind != 0)
@@ -1352,7 +1355,7 @@ namespace Gpu {
 					for (int gy = 0; gy < rows; gy++) {
 						for (int gx = 0; gx < columns; gx++) {
 							int level = 0;
-							const int kind = classify(gx + 0.5, (gy + 0.5) * 2.0, level);
+							const int kind = classify(gx + 0.5, (gy + 0.5) * cell_aspect, level);
 							if (kind != 0) set_dot(gx, gy, 0, kind, level);
 						}
 					}
