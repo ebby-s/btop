@@ -777,11 +777,7 @@ namespace Mem {
 
 			old_uptime = uptime;
 		}
-		const int visible_disks = displayed_disk_count(mem);
-		if (disk_count != visible_disks) {
-			disk_count = visible_disks;
-			Global::resized = true;
-		}
+		disk_count = displayed_disk_count(mem);
 		return mem;
 	}
 

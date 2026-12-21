@@ -427,6 +427,10 @@ namespace Shared {
 		//? Init for namespace Mem
 		Mem::old_uptime = system_uptime();
 		Mem::collect();
+		//? Disk statistics resolve asynchronously on the first pass; run the settled pass
+		//? before the initial layout so unreadable mounts do not reserve phantom rows.
+		sleep_ms(20);
+		Mem::collect();
 
 		Logger::debug("Shared::init() : Initialized.");
 	}
@@ -2948,11 +2952,7 @@ namespace Mem {
 			}
 		}
 
-		const int visible_disks = displayed_disk_count(mem);
-		if (disk_count != visible_disks) {
-			disk_count = visible_disks;
-			Global::resized = true;
-		}
+		disk_count = displayed_disk_count(mem);
 		return mem;
 	}
 
