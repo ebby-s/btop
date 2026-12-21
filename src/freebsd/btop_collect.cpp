@@ -777,6 +777,7 @@ namespace Mem {
 
 			old_uptime = uptime;
 		}
+		disk_count = static_cast<int>(mem.disks.size());
 		return mem;
 	}
 

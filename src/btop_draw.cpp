@@ -1311,6 +1311,14 @@ namespace Gpu {
 								}
 							}
 						}
+						//? A thin radial spoke separates adjacent devices without competing with their arcs.
+						if (gpu_count > 1 and dist >= 0.45) {
+							const double fraction = angle / slot - static_cast<int>(angle / slot);
+							const double boundary_angle = min(fraction, 1.0 - fraction) * slot;
+							const double half_width = style == SymbolStyle::Tty ? 0.65
+								: (style == SymbolStyle::Block ? 0.48 : 0.36);
+							if (boundary_angle * dist <= half_width) return 1;
+						}
 					}
 					if (dist >= radius - 0.45 and dist <= radius + 0.2) return 1;
 					return 0;
@@ -2997,6 +3005,20 @@ namespace Draw {
 		constexpr bool gpu_band_shown = false;
 	#endif
 
+		//* Size the lower row so the memory panel can show its full disk list, not just the first entries.
+		auto mem_preferred_height = [&]() {
+			int wanted = LowerLayout::mem_preferred_height;
+			if (not Mem::shown or not Config::getB("show_disks")) return wanted;
+			const int disks = Mem::disk_count;
+			if (disks <= 0) return wanted;
+			//? Per disk: title, used, free. Add the IO activity row when it is drawn.
+			int rows = disks * 3;
+			if (not Config::getB("io_mode") and Config::getB("show_io_stat"))
+				rows += min(disks, Mem::disk_ios);
+			return max(wanted, rows + 2);
+		};
+		const int mem_height_wanted = mem_preferred_height();
+
 		//* Lower panels sit side by side when there is room: mem, then net, then proc.
 		//* On narrow terminals the three fall back to mem beside a stacked net/proc column.
 		const bool lower_stack_fallback = Mem::shown and Net::shown and Proc::shown
@@ -3005,7 +3027,7 @@ namespace Draw {
 		if (lower_stack_fallback) {
 			bottom_min = max(Mem::shown ? Mem::min_height : 0,
 				(Net::shown ? Net::min_height : 0) + (Proc::shown ? Proc::min_height : 0));
-			bottom_pref = max(Mem::shown ? LowerLayout::mem_preferred_height : 0,
+			bottom_pref = max(Mem::shown ? mem_height_wanted : 0,
 				(Net::shown ? LowerLayout::net_preferred_height : 0) + (Proc::shown ? LowerLayout::proc_preferred_height : 0));
 		}
 		else {
@@ -3015,7 +3037,7 @@ namespace Draw {
 				Proc::shown ? Proc::min_height : 0,
 			});
 			bottom_pref = max({
-				Mem::shown ? LowerLayout::mem_preferred_height : 0,
+				Mem::shown ? mem_height_wanted : 0,
 				Net::shown ? LowerLayout::net_preferred_height : 0,
 				Proc::shown ? LowerLayout::proc_preferred_height : 0,
 			});
@@ -3166,18 +3188,17 @@ namespace Draw {
 		}
 
 	#ifdef GPU_SUPPORT
-		//* Give the gpu panel the vertical space left over by the compact cpu band and the shrunken lower panels.
+		//* Give the gpu panel the vertical space left over by the compact cpu band and the lower panels.
+		//* The lower row gets its preferred height first so the memory/disk panel is not clipped.
 		if (Gpu::shown) {
 			const int available_above_bottom = Term::height - (Cpu::shown ? Cpu::height : 0);
 			if (not bottom_shown) {
 				Gpu::height = max(3, available_above_bottom);
 			}
 			else {
-				const int remaining = max(3, available_above_bottom - bottom_min);
-				const int base = 2 + GpuPanel::preferred_inner_height(Gpu::count);
-				const int desired = max(base, available_above_bottom - bottom_pref);
-				const int lower = min(base, remaining);
-				Gpu::height = clamp(desired, lower, remaining);
+				const int max_bottom = max(bottom_min, available_above_bottom - Gpu::min_height);
+				const int bottom_height_target = clamp(bottom_pref, bottom_min, max_bottom);
+				Gpu::height = max(3, available_above_bottom - bottom_height_target);
 			}
 			Gpu::x = 1;
 			Gpu::width = Term::width;

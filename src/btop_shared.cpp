@@ -315,6 +315,8 @@ bool set_priority(pid_t pid, int priority) {
 }
 
 namespace Mem {
+	int disk_count = 0;
+
 	void apply_disks_order(mem_info& mem) {
 		const string& order = Config::getS("disks_order");
 		if (order.empty() or mem.disks_order.size() < 2)

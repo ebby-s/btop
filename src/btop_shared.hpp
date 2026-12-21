@@ -285,6 +285,7 @@ namespace Mem {
 	const array mem_names { "used"s, "available"s, "cached"s, "free"s };
 	const array swap_names { "swap_used"s, "swap_free"s };
 	extern int disk_ios;
+	extern int disk_count;
 
 	struct disk_info {
 		std::filesystem::path dev;
