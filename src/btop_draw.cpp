@@ -3194,7 +3194,7 @@ namespace Draw {
 				Gpu::height = max(3, available_above_bottom);
 			}
 			else {
-				const int content_height = 2 * (2 + GpuPanel::preferred_inner_height(Gpu::count));
+				const int content_height = static_cast<int>(lround(1.2 * 2 * (2 + GpuPanel::preferred_inner_height(Gpu::count))));
 				const int max_gpu_height = max(3, available_above_bottom - bottom_min);
 				Gpu::height = min(content_height, max_gpu_height);
 			}
