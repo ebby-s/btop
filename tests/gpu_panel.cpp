@@ -58,19 +58,26 @@ TEST(GpuPanelLayout, UsesVerticalLayoutWhenTallAndNarrow) {
 		expect_inside(layout.compute, width, height);
 		expect_inside(layout.vram, width, height);
 		expect_inside(layout.list, width, height);
-		expect_disjoint(layout.compute, layout.vram);
+		//? The radial charts sit next to each other on the top row, with the list below them.
+		EXPECT_EQ(layout.compute.y, layout.vram.y);
+		EXPECT_EQ(layout.compute.height, layout.vram.height);
+		EXPECT_LT(layout.compute.x + layout.compute.width, layout.vram.x);
+		EXPECT_GE(layout.list.y, layout.compute.y + layout.compute.height);
+		EXPECT_EQ(layout.list.width, width);
+		expect_disjoint(layout.compute, layout.list);
 		expect_disjoint(layout.vram, layout.list);
 		EXPECT_GT(layout.compute.height - 1, 0);
 		EXPECT_GT(layout.vram.height - 1, 0);
 		EXPECT_GT(layout.list.height - 1, 0);
-		EXPECT_GE(layout.list.height - 1, std::min(gpu_count, 2));
-		EXPECT_EQ(layout.vertical_separators.at(0), -1);
+		EXPECT_GE(layout.list.height - 1, gpu_count);
+		EXPECT_EQ(layout.vertical_separators.at(0), layout.compute.width);
+		EXPECT_EQ(layout.horizontal_separators.at(0), layout.compute.height);
 	}
 }
 
 TEST(GpuPanelLayout, FallsBackToCompactListWhenNeitherRichLayoutFits) {
 	for (int gpu_count = 1; gpu_count <= 12; gpu_count++) {
-		const int width = 78, height = 14;
+		const int width = 78, height = 10;
 		const auto layout = GpuPanel::compute_layout(width, height, gpu_count);
 		ASSERT_EQ(layout.mode, Mode::Compact) << "gpu_count=" << gpu_count;
 		EXPECT_EQ(layout.list.x, 0);
@@ -85,6 +92,8 @@ TEST(GpuPanelLayout, RespectsMinimumHorizontalWidth) {
 	EXPECT_EQ(GpuPanel::compute_layout(98, 12, 4).mode, Mode::Horizontal);
 	EXPECT_EQ(GpuPanel::compute_layout(120, 7, 4).mode, Mode::Compact);
 	EXPECT_EQ(GpuPanel::compute_layout(120, 8, 4).mode, Mode::Horizontal);
+	EXPECT_EQ(GpuPanel::compute_layout(31, 11, 4).mode, Mode::Vertical);
+	EXPECT_EQ(GpuPanel::compute_layout(30, 11, 4).mode, Mode::Compact);
 }
 
 TEST(GpuPanelLayout, GivesLongListsMoreWidthWhenPossible) {

@@ -85,43 +85,42 @@ namespace GpuPanel {
 			horizontal.vertical_separators = { radial_width, 2 * radial_width + 1 };
 		}
 
-		// Stacked: [compute] / [vram] / [list]
+		// Narrow/tall: [compute] │ [vram] on top, with the list underneath across the full width.
 		Layout vertical;
-		const int overhead = 5; // Three title rows and two separator rows
-		const int max_list_rows = height - overhead - 2 * (kMinRadialHeight - 1);
-		const bool vertical_ok = width >= kCompactMinWidth and max_list_rows >= 1;
+		const int left_width = (width - 1) / 2;
+		const int right_width = width - 1 - left_width;
+		const bool vertical_ok = left_width >= kMinRadialWidth and right_width >= kMinRadialWidth
+			and height >= kMinRadialHeight + 3;
 		if (vertical_ok) {
-			const int wanted_rows = std::min(gpu_count, std::max(1, height / 3));
-			const int list_rows = std::clamp(wanted_rows, 1, std::min(gpu_count, max_list_rows));
-			const int chart_total = height - overhead - list_rows;
-			const int chart_rows = chart_total / 2;
-			const int remainder = chart_total % 2;
+			auto chart_rows_for_width = [](int column_width) {
+				if (column_width < 4) return 1;
+				const double pad_x = column_width >= 18 ? 3.2 : 1.2;
+				const double radius = std::max(0.0, column_width / 2.0 - pad_x);
+				//? Matches RadialCanvas: vertical extent uses the 2.5:1 cell aspect ratio.
+				return std::max(1, static_cast<int>(std::ceil((radius + 1.8) / 1.25)));
+			};
 
-			const int compute_height = 1 + chart_rows + remainder;
-			const int sep1 = compute_height;
-			const int vram_y = sep1 + 1;
-			const int vram_height = 1 + chart_rows;
-			const int sep2 = vram_y + vram_height;
-			const int list_y = sep2 + 1;
+			const int wanted_top = 1 + std::min(chart_rows_for_width(left_width), chart_rows_for_width(right_width));
+			const int max_top_with_all_rows = height - gpu_count - 2;
+			const int max_top = height - 3; //? Keep a separator plus at least one list entry.
+			int top_height = kMinRadialHeight;
+			if (max_top_with_all_rows >= kMinRadialHeight)
+				top_height = std::clamp(wanted_top, kMinRadialHeight, std::min(max_top_with_all_rows, max_top));
+			else
+				top_height = std::clamp(wanted_top, kMinRadialHeight, max_top);
 
+			const int separator_y = top_height;
+			const int list_y = separator_y + 1;
 			vertical.mode = Mode::Vertical;
-			vertical.compute = { 0, 0, width, compute_height };
-			vertical.vram = { 0, vram_y, width, vram_height };
+			vertical.compute = { 0, 0, left_width, top_height };
+			vertical.vram = { left_width + 1, 0, right_width, top_height };
 			vertical.list = { 0, list_y, width, height - list_y };
-			vertical.horizontal_separators = { sep1, sep2 };
+			vertical.vertical_separators = { left_width, -1 };
+			vertical.horizontal_separators = { separator_y, -1 };
 		}
 
-		if (horizontal_ok and vertical_ok) {
-			const double h_radius = std::min(radial_radius(horizontal.compute), radial_radius(horizontal.vram));
-			const int h_rows = std::min(gpu_count, horizontal.list.height - 1);
-			const double v_radius = std::min(radial_radius(vertical.compute), radial_radius(vertical.vram));
-			const int v_rows = std::min(gpu_count, vertical.list.height - 1);
-			const double h_score = 2.0 * h_radius + 6.0 * static_cast<double>(h_rows) / gpu_count;
-			const double v_score = 2.0 * v_radius + 6.0 * static_cast<double>(v_rows) / gpu_count;
-			if (v_score > h_score) result = vertical;
-			else result = horizontal;
-		}
-		else if (horizontal_ok) result = horizontal;
+		//? Preserve the three-column layout whenever it fits; narrow/tall terminals use the two-row layout.
+		if (horizontal_ok) result = horizontal;
 		else if (vertical_ok) result = vertical;
 
 		if (result.mode == Mode::None) {

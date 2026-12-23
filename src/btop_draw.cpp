@@ -1881,6 +1881,11 @@ namespace Gpu {
 			}
 		}
 		else if (panel.mode == GpuPanel::Mode::Vertical) {
+			for (const int sep : panel.vertical_separators) {
+				if (sep < 0) continue;
+				for (int row = 0; row < panel.compute.height; row++)
+					out += Mv::to(inner_y + row, inner_x + sep) + Theme::c("div_line") + Symbols::v_line;
+			}
 			for (const int sep : panel.horizontal_separators) {
 				if (sep < 0) continue;
 				out += Mv::to(inner_y + sep, inner_x) + Theme::c("div_line") + Symbols::h_line * inner_w;
